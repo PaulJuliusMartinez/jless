@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::rc::Rc;
 
+use crate::action::CollapseScope;
 use crate::dimensions;
 use crate::document::{ContentRange, Document, WriteOp};
 use crate::rendering::StyledSegment;
@@ -548,18 +549,20 @@ impl Document for TextDocument {
 
     fn clear_adjacent_sibling_nav_state(&mut self) {}
 
-    fn collapse_node_and_siblings(
+    fn collapse_node(
         &mut self,
         _cursor: &Cursor,
-        _depth: Option<usize>,
+        _scope: CollapseScope,
+        _depth: Option<NonZeroUsize>,
     ) -> Option<Cursor> {
         None
     }
 
-    fn expand_node_and_siblings(
+    fn expand_node(
         &mut self,
         _cursor: &Cursor,
-        _depth: Option<usize>,
+        _scope: CollapseScope,
+        _depth: Option<NonZeroUsize>,
     ) -> Option<Cursor> {
         None
     }

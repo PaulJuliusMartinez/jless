@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
-use crate::sexp::core::{DocCore, DocumentToken, EndOfListMetadata, ListKind, NodeIndex};
+use crate::action::CollapseScope;
+use crate::sexp::core::{DocCore, DocumentToken, ListKind, NodeIndex};
 use crate::sexp::layout;
 use crate::sexp::layout::LogicalLine;
 
@@ -26,16 +27,15 @@ pub struct DocState {
     initial_nested_collapse_state_for_top_level_nodes: InitialNestedCollapseStateForTopLevelNodes,
 }
 
-// When streaming in input, if the user hits 'C' to deeply collapse all input, then
-// as new top-level nodes arrive, they should also be deeply collapsed. And if the user
-// then hits 'e' to shallowly expand the top level nodes, then new top-level nodes should
-// appear expanded one level, then deeply collapsed after that, as if they had been
-// present all along.
+// When streaming in input, if the user deeply collapses all input, then as new top-level
+// nodes arrive, they should also be deeply collapsed. And if the user then shallowly
+// expands all the top level nodes, then new top-level nodes should appear expanded one
+// level, then deeply collapsed after that, as if they had been present all along.
 //
-// To achieve this, we don't need to remember every call to `collapse_node_and_siblings`,
-// but can just maintain the desired deep collapsed state, and any shallow collapse states
-// in order of decreasing depth. Running an expand/collapse command to a depth N overrides
-// all previous commands to depths < N.
+// To achieve this, we don't need to remember every call to `set_collapse_state`, but can
+// just maintain the desired deep collapsed state, and any shallow collapse states in order
+// of decreasing depth. Running an expand/collapse command to a depth N overrides all
+// previous commands to depths < N.
 #[derive(Debug)]
 struct InitialNestedCollapseStateForTopLevelNodes {
     eventual_collapse_state: CollapseState,
@@ -249,7 +249,6 @@ impl DocState {
             self.core.token(top_level_node_index),
             DocumentToken::StartOfList(_)
         ) {
-            let first_child_index = top_level_node_index + 1;
             // Avoiding storing a ref to self because we mutate `collapsible_nodes` as
             // we iterate.
             let range = 0..(self
@@ -264,15 +263,10 @@ impl DocState {
                     .shallow_collapse_states[i];
                 most_shallow_collapse_state = Some(collapse_state);
 
-                // Normally this would get called on NodeIndex(0) when the user hit c/C/e/E,
-                // but that'd affect all the top-level nodes, and we just want to update a
-                // single one, which is nested in one level, so we use `depth - 1`. The
-                // top-level node itself is handled below, using the most recent applied
-                // collapse state.
-                self.set_collapse_state_on_first_child_and_siblings(
-                    first_child_index,
-                    depth - 1,
+                self.set_collapse_state_on_children(
+                    Some(top_level_node_index),
                     collapse_state,
+                    depth - 1,
                 );
             }
 
@@ -287,17 +281,25 @@ impl DocState {
         }
     }
 
-    pub fn set_collapse_state_on_node_and_siblings(
+    pub fn set_collapse_state(
         &mut self,
         node_index: NodeIndex,
-        depth: Option<usize>,
         desired_state: CollapseState,
-    ) -> NodeIndex {
+        scope: CollapseScope,
+        depth: Option<NonZeroUsize>,
+    ) {
+        assert!(
+            !matches!(self.core.token(node_index), DocumentToken::EndOfList(_)),
+            "Cannot set collapse state of the end of a list.",
+        );
+
         // If we're updating the collapse state of all the top level nodes, we need to update
         // our initial state to apply to new top-level nodes that stream in.
-        if self.core.parent_index(node_index).is_none() {
+        if self.core.parent_index(node_index).is_none()
+            && matches!(scope, CollapseScope::NodeAndSiblings)
+        {
             self.initial_nested_collapse_state_for_top_level_nodes
-                .update(desired_state, depth);
+                .update(desired_state, depth.map(NonZeroUsize::get));
         }
 
         match depth {
@@ -305,46 +307,73 @@ impl DocState {
                 // We implement deep collapsing/expanding in a more efficient manner by simply
                 // updating all the collapsible nodes in a certain range, rather than traversing
                 // the whole subtree and having to check how nested we are.
-                self.deep_set_collapse_state_on_node_and_siblings(node_index, desired_state);
+
+                match scope {
+                    CollapseScope::NodeAndSiblings => {
+                        let parent_index = self.core.parent_index(node_index);
+                        self.set_deep_collapse_state_on_children(parent_index, desired_state);
+                    }
+                    CollapseScope::NodeOnly => {
+                        // Update the current node
+                        if let Some(state) = self.collapsible_nodes.get_mut(&node_index) {
+                            *state = desired_state;
+                        }
+                        self.set_deep_collapse_state_on_children(Some(node_index), desired_state);
+                    }
+                }
             }
             Some(n) => {
-                let first_child = match self.core.parent_index(node_index) {
-                    None => NodeIndex(0),
-                    Some(parent_index) => parent_index + 1,
-                };
+                match scope {
+                    CollapseScope::NodeAndSiblings => {
+                        let parent_index = self.core.parent_index(node_index);
+                        self.set_collapse_state_on_children(parent_index, desired_state, n.get());
+                    }
+                    CollapseScope::NodeOnly => {
+                        // If `node_index` is the start of a record field with a collapsible
+                        // value, it itself is not collapsible, so we don't decrement the number
+                        // of levels we need to collapse.
+                        let remaining_depth =
+                            if let Some(state) = self.collapsible_nodes.get_mut(&node_index) {
+                                *state = desired_state;
+                                n.get() - 1
+                            } else {
+                                n.get()
+                            };
 
-                self.set_collapse_state_on_first_child_and_siblings(first_child, n, desired_state);
+                        self.set_collapse_state_on_children(
+                            Some(node_index),
+                            desired_state,
+                            remaining_depth,
+                        );
+                    }
+                }
             }
-        }
-
-        // If the user was focused on the closing paren of a node, and that node is now
-        // collapsed, switch to the opening paren.
-        match self.core.token(node_index) {
-            DocumentToken::EndOfList(EndOfListMetadata {
-                list_start_index, ..
-            }) => match self.collapsible_nodes.get(list_start_index) {
-                Some(Collapsed) => *list_start_index,
-                _ => node_index,
-            },
-            _ => node_index,
         }
     }
 
-    fn deep_set_collapse_state_on_node_and_siblings(
+    fn set_deep_collapse_state_on_children(
         &mut self,
-        node_index: NodeIndex,
+        parent_index: Option<NodeIndex>,
         desired_state: CollapseState,
     ) {
-        let range = match self.core.parent_index(node_index) {
+        let range = match parent_index {
             None => {
                 // If we're on a top-level node, we want to update everything in the doc.
                 self.collapsible_nodes.range_mut(..)
             }
             Some(parent_index) => {
-                // Otherwise we'll update everything inside the parent (no matter the depth).
+                // Otherwise, if the node is a list, we'll update everything inside,
+                // no matter the depth.
+                let DocumentToken::StartOfList(list_metadata) = self.core.token(parent_index)
+                else {
+                    return;
+                };
+
                 let start = parent_index + 1;
-                match self.core.token(parent_index).list_end_index() {
+                match list_metadata.end_index() {
                     Some(end) => self.collapsible_nodes.range_mut(start..end),
+                    // This case should only happen if this node is only partially
+                    // streamed in, but we shouldn't allow operations on such nodes.
                     None => self.collapsible_nodes.range_mut(start..),
                 }
             }
@@ -355,36 +384,44 @@ impl DocState {
         }
     }
 
-    fn set_collapse_state_on_first_child_and_siblings(
+    fn set_collapse_state_on_children(
         &mut self,
-        first_child_index: NodeIndex,
-        depth: usize,
+        // Passing in `None` means setting the collapse state on all the top
+        // level nodes.
+        parent_index: Option<NodeIndex>,
         desired_state: CollapseState,
+        depth: usize,
     ) {
         if depth == 0 {
             return;
         }
 
+        let first_child_index = match parent_index {
+            None => NodeIndex(0),
+            Some(parent_index) => {
+                if matches!(self.core.token(parent_index), DocumentToken::StartOfList(_)) {
+                    parent_index + 1
+                } else {
+                    return;
+                }
+            }
+        };
+
         let mut next_sibling = Some(first_child_index);
 
         while let Some(sibling_index) = next_sibling {
             let mut rec_depth = depth;
+            // Note: since we only decrease depth when we see a collapsible node,
+            // different subtrees may get updated to different physical depths
+            // because a list in one subtree may have length 2 (and be collapsible),
+            // while a list in a different subtree may have length 1, and thus be
+            // an uncollapsible singleton. This is usually fine.
             if let Some(state) = self.collapsible_nodes.get_mut(&sibling_index) {
                 *state = desired_state;
                 rec_depth -= 1;
             }
 
-            if matches!(
-                self.core.token(sibling_index),
-                DocumentToken::StartOfList(_),
-            ) {
-                let first_child = sibling_index + 1;
-                self.set_collapse_state_on_first_child_and_siblings(
-                    first_child,
-                    rec_depth,
-                    desired_state,
-                );
-            }
+            self.set_collapse_state_on_children(Some(sibling_index), desired_state, rec_depth);
 
             next_sibling = self.core.node(sibling_index).next_sibling();
         }
@@ -446,6 +483,10 @@ pub(super) mod test_helpers {
 
     use crate::sexp::layout;
 
+    pub fn nz(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).unwrap()
+    }
+
     impl DocState {
         pub fn all_logical_lines(&self) -> Vec<LogicalLine> {
             self.logical_lines_by_start_index
@@ -493,7 +534,7 @@ pub(super) mod test_helpers {
 mod tests {
     use super::*;
 
-    use std::fmt::Write;
+    use crate::action::CollapseScope::*;
 
     use insta::{allow_duplicates, assert_snapshot};
 
@@ -566,6 +607,21 @@ mod tests {
         assert_snapshot!(doc.dump_all_logical_lines(), @" 0..=0  : ERR: TokenizationError(UnexpectedEofWhileInBlockComment)");
     }
 
+    fn print_collapse_state_changes(
+        doc: &mut DocState,
+        node_index: usize,
+        collapse_state: CollapseState,
+        scope: CollapseScope,
+        depth: Option<usize>,
+    ) -> String {
+        let depth = depth.map(test_helpers::nz);
+        let (result, ()) = doc.compute_collapse_state_changes_from(|doc| {
+            doc.set_collapse_state(NodeIndex(node_index), collapse_state, scope, depth)
+        });
+
+        result
+    }
+
     #[test]
     fn test_collapsing_and_expanding_nodes() {
         let mut doc = new_doc(
@@ -588,31 +644,60 @@ mod tests {
         53..=55 :   zz))
         ");
 
-        let mut go = |node_index: usize, collapse_state, depth| {
-            let (mut result, new_index) = doc.compute_collapse_state_changes_from(|doc| {
-                doc.set_collapse_state_on_node_and_siblings(
-                    NodeIndex(node_index),
-                    depth,
-                    collapse_state,
-                )
-            });
+        let f = print_collapse_state_changes;
 
-            if new_index.0 != node_index {
-                let _ = write!(result, " (returned {new_index:?})");
-            }
+        assert_snapshot!(f(&mut doc, 5, Collapsed, NodeOnly, Some(1)), @"Collapsed(7)");
+        assert_snapshot!(f(&mut doc, 5, Collapsed, NodeAndSiblings, Some(1)), @"Collapsed(33)");
+        assert_snapshot!(f(&mut doc, 5, Expanded, NodeOnly, Some(1)), @"Expanded(7)");
+        assert_snapshot!(f(&mut doc, 5, Collapsed, NodeAndSiblings, Some(1)), @"Collapsed(7)");
 
-            result
-        };
+        assert_snapshot!(f(&mut doc, 0, Collapsed, NodeAndSiblings, Some(1)), @"Collapsed(0) Collapsed(45)");
+        assert_snapshot!(f(&mut doc, 0, Collapsed, NodeAndSiblings, Some(2)), @"Collapsed(50)");
+        assert_snapshot!(f(&mut doc, 1, Collapsed, NodeAndSiblings, None), @"Collapsed(18)");
 
-        assert_snapshot!(go(0, Collapsed, Some(1)), @"Collapsed(0) Collapsed(45)");
-        assert_snapshot!(go(0, Collapsed, Some(2)), @"Collapsed(7) Collapsed(33) Collapsed(50)");
-        assert_snapshot!(go(1, Collapsed, None), @"Collapsed(18)");
+        assert_snapshot!(f(&mut doc, 1, Expanded, NodeAndSiblings, None), @"Expanded(7) Expanded(18) Expanded(33)");
+        assert_snapshot!(f(&mut doc, 0, Expanded, NodeAndSiblings, None), @"Expanded(0) Expanded(45) Expanded(50)");
+    }
 
-        assert_snapshot!(go(1, Expanded, None), @"Expanded(7) Expanded(18) Expanded(33)");
-        assert_snapshot!(go(0, Expanded, None), @"Expanded(0) Expanded(45) Expanded(50)");
+    #[test]
+    fn test_collapsing_and_expanding_non_lists() {
+        let mut doc = new_doc(b"0 ((1 2) #| comment |# (3 4)) (5 6 7)");
+        assert_snapshot!(doc.dump_all_logical_lines(), @r"
+         0..=0  : 0
+         1..=3  : ((1
+         4..=5  :   2)
+         6..=6  :  #| comment |#
+         7..=8  :  (3
+         9..=11 :   4))
+        12..=13 : (5
+        14..=14 :  6
+        15..=16 :  7)
+        ");
 
-        // Switch to start of list if on end and it gets collapsed.
-        assert_snapshot!(go(55, Collapsed, Some(1)), @"Collapsed(0) Collapsed(45) (returned NodeIndex(45))");
+        let f = print_collapse_state_changes;
+
+        assert_snapshot!(f(&mut doc, 6, Collapsed, NodeOnly, None), @"");
+        assert_snapshot!(f(&mut doc, 6, Expanded, NodeOnly, None), @"");
+        assert_snapshot!(f(&mut doc, 6, Collapsed, NodeAndSiblings, None), @"Collapsed(2) Collapsed(7)");
+
+        // Expand everything
+        assert_snapshot!(f(&mut doc, 1, Expanded, NodeAndSiblings, None), @"Expanded(2) Expanded(7)");
+
+        assert_snapshot!(f(&mut doc, 0, Collapsed, NodeAndSiblings, Some(2)), @"Collapsed(1) Collapsed(2) Collapsed(7) Collapsed(12)");
+    }
+
+    #[test]
+    #[should_panic(expected = "Cannot set collapse state of the end of a list")]
+    fn test_cant_collapse_closing_parens() {
+        let mut doc = new_doc(b"(1 #||#)");
+        doc.set_collapse_state(NodeIndex(3), Collapsed, NodeOnly, None);
+    }
+
+    #[test]
+    #[should_panic(expected = "Cannot set collapse state of the end of a list")]
+    fn test_cant_expand_closing_parens() {
+        let mut doc = new_doc(b"(1 #||#)");
+        doc.set_collapse_state(NodeIndex(3), Expanded, NodeOnly, None);
     }
 
     #[test]
@@ -681,7 +766,8 @@ mod tests {
                 doc.append(b"start ");
 
                 for (collapse_state, depth) in actions.into_iter() {
-                    doc.set_collapse_state_on_node_and_siblings(NodeIndex(0), depth, collapse_state);
+                    let depth = depth.map(test_helpers::nz);
+                    doc.set_collapse_state(NodeIndex(0), collapse_state, NodeAndSiblings, depth);
                 }
 
                 doc.append(b"((1 (4 (6 (8 _)))))");

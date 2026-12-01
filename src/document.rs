@@ -3,6 +3,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
+use crate::action::CollapseScope;
 use crate::rendering::StyledSegment;
 use crate::search::{InvertedPairedDelimeters, SearchMatchHighlighter};
 
@@ -184,16 +185,18 @@ pub trait Document {
         cursor: &Self::Cursor,
     ) -> Option<Self::Cursor>;
 
-    fn collapse_node_and_siblings(
+    fn collapse_node(
         &mut self,
         cursor: &Self::Cursor,
-        depth: Option<usize>,
+        scope: CollapseScope,
+        depth: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor>;
 
-    fn expand_node_and_siblings(
+    fn expand_node(
         &mut self,
         cursor: &Self::Cursor,
-        depth: Option<usize>,
+        scope: CollapseScope,
+        depth: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor>;
 
     fn path_to_cursor(&self, cursor: &Self::Cursor) -> Option<String>;

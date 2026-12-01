@@ -9,6 +9,12 @@ pub enum MovementMethod {
 }
 
 #[derive(Debug, Copy, Clone)]
+pub enum CollapseScope {
+    NodeOnly,
+    NodeAndSiblings,
+}
+
+#[derive(Debug, Copy, Clone)]
 pub enum Action {
     // Does nothing, for debugging, shouldn't modify any state.
     #[allow(dead_code)]
@@ -28,8 +34,8 @@ pub enum Action {
     MoveCursorToNextIndentationChange(usize),
     MoveCursorToPrevIndentationChange(usize),
 
-    CollapseNodeAndSiblings(Option<usize>),
-    ExpandNodeAndSiblings(Option<usize>),
+    CollapseNode(CollapseScope, Option<NonZeroUsize>),
+    ExpandNode(CollapseScope, Option<NonZeroUsize>),
 
     ScrollViewportDown(usize),
     ScrollViewportUp(usize),
@@ -85,8 +91,8 @@ impl Action {
             | Action::FocusBottom
             | Action::MoveToLineNumber(_) => true,
             Action::NoOp
-            | Action::CollapseNodeAndSiblings(_)
-            | Action::ExpandNodeAndSiblings(_)
+            | Action::CollapseNode(_, _)
+            | Action::ExpandNode(_, _)
             | Action::ScrollViewportDown(_)
             | Action::ScrollViewportUp(_)
             | Action::PageDown(_)

@@ -12,7 +12,7 @@ use termion::event::MouseEvent::Press as TermionMousePress;
 use termion::event::{Event as TermionEvent, Key};
 use termion::raw::RawTerminal;
 
-use crate::action::{Action, MovementMethod};
+use crate::action::{Action, CollapseScope, MovementMethod};
 use crate::clipboard;
 use crate::dimensions::Dimensions;
 use crate::document::{Document, WriteOp};
@@ -302,18 +302,28 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                             Key::Char('b') => {
                                 Some(Action::MoveCursorToPrevIndentationChange(count_or_1))
                             }
-                            // e by default will expand one level, while E will deeply
-                            // expand to the maximum depth. Prefixing either command with
-                            // a count will expand n levels.
-                            //
-                            // Same with c / C, though it's harder to imagine wanting to
-                            // collapse to a specific level.
-                            Key::Char('e') => Some(Action::ExpandNodeAndSiblings(Some(count_or_1))),
-                            Key::Char('E') => Some(Action::ExpandNodeAndSiblings(count)),
-                            Key::Char('c') => {
-                                Some(Action::CollapseNodeAndSiblings(Some(count_or_1)))
+                            // c/e will shallowly collapse/expand the current node.
+                            // C/E will shallowly collapse/expand the current node and all its
+                            // siblings.
+                            Key::Char(ch @ ('c' | 'e' | 'C' | 'E')) => {
+                                let scope = match ch {
+                                    'c' | 'e' => CollapseScope::NodeOnly,
+                                    'C' | 'E' => CollapseScope::NodeAndSiblings,
+                                    _ => unreachable!(),
+                                };
+                                match NonZeroUsize::new(count_or_1) {
+                                    // This shouldn't happen
+                                    None => None,
+                                    depth @ Some(_) => {
+                                        let action = match ch {
+                                            'c' | 'C' => Action::CollapseNode(scope, depth),
+                                            'e' | 'E' => Action::ExpandNode(scope, depth),
+                                            _ => unreachable!(),
+                                        };
+                                        Some(action)
+                                    }
+                                }
                             }
-                            Key::Char('C') => Some(Action::CollapseNodeAndSiblings(count)),
                             Key::Home => Some(Action::FocusTop),
                             Key::End => Some(Action::FocusBottom),
                             Key::Char('g') => match count.and_then(NonZeroUsize::new) {

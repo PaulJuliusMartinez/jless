@@ -5,13 +5,15 @@ use std::num::NonZeroUsize;
 use std::ops::{Index, Range, RangeInclusive};
 use std::rc::Rc;
 
+use crate::action::CollapseScope;
 use crate::dimensions;
 use crate::document::{ContentRange, Document, WriteOp};
 use crate::rendering::{Fragment, StyledSegment, Text};
 use crate::search::{self, InvertedPairedDelimeters, SearchMatchHighlighter};
 use crate::sexp::color_scheme::ColorScheme;
 use crate::sexp::core::{
-    invariants, AtomKind, AtomMetadata, DocumentToken, ListKind, ListMetadata, NodeIndex,
+    invariants, AtomKind, AtomMetadata, DocumentToken, EndOfListMetadata, ListKind, ListMetadata,
+    NodeIndex,
 };
 use crate::sexp::layout::LogicalLine;
 use crate::sexp::path::DataNodePath;
@@ -453,7 +455,7 @@ impl SexpDocument {
 
     // Assumes that the logical line passed in is itself visible (i.e., if a parent node is
     // collapsed, this may not return an actually visible node, but if all the parents _were_
-    // expanded, then it would the correct thing).
+    // expanded, then it would do the correct thing).
     fn next_visible_logical_line(&self, logical_line: &LogicalLine) -> Option<LogicalLine> {
         // If something is collapsed, then the next visible line is the line immediately
         // after the end of that collapsed node. If a line contains multiple collapsed nodes, it's
@@ -715,6 +717,27 @@ impl SexpDocument {
         None
     }
 
+    fn node_to_expand_or_collapse(&self, cursor: &NodeIndex) -> NodeIndex {
+        // When we're focused on a closing paren, we'll pretend we're actually
+        // focused on its corresponding opening paren (or the closest focusable
+        // node to it). This is a little awkward because the indentation of the
+        // line actually corresponds to the *last* paren, but this seems fine
+        // for now.
+        //
+        // ((a 1)
+        //  (b (
+        //    1
+        //    2
+        //    ; end of list
+        // )))
+        match self.state.core.token(*cursor) {
+            DocumentToken::EndOfList(EndOfListMetadata { list_start_index }) => {
+                self.first_normal_focusable_node_to_left_of_node_or_node(*list_start_index)
+            }
+            _ => *cursor,
+        }
+    }
+
     pub fn render_context_with_color_scheme<'a>(
         &'a self,
         color_scheme: &'a ColorScheme,
@@ -960,7 +983,7 @@ impl Document for SexpDocument {
         //    (b 2))))   the last ( on the first line is collapsible and after the cursor
         //
         // ((a ((        When cursor is at "(a", right should go to the last paren,
-        //    (b 2)))))  on that line, then right again show go down because it continus on
+        //    (b 2)))))  on that line, then right again should go down because it continues on
         //               another line (even though it's not collapsible)
 
         // When we have a plain container (e.g. the first line below), when we're focused
@@ -1377,26 +1400,30 @@ impl Document for SexpDocument {
         }
     }
 
-    fn collapse_node_and_siblings(
+    fn collapse_node(
         &mut self,
         cursor: &NodeIndex,
-        depth: Option<usize>,
+        scope: CollapseScope,
+        depth: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor> {
-        Some(
-            self.state
-                .set_collapse_state_on_node_and_siblings(*cursor, depth, Collapsed),
-        )
+        let node_to_collapse = self.node_to_expand_or_collapse(cursor);
+        self.state
+            .set_collapse_state(node_to_collapse, Collapsed, scope, depth);
+        Some(node_to_collapse)
     }
 
-    fn expand_node_and_siblings(
+    fn expand_node(
         &mut self,
         cursor: &NodeIndex,
-        depth: Option<usize>,
+        scope: CollapseScope,
+        depth: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor> {
-        Some(
-            self.state
-                .set_collapse_state_on_node_and_siblings(*cursor, depth, Expanded),
-        )
+        let node_to_expand = self.node_to_expand_or_collapse(cursor);
+        self.state
+            .set_collapse_state(node_to_expand, Expanded, scope, depth);
+        // When we expand, the currently focused node should still be visible, even if
+        // it's a closing paren, so no reason to change it.
+        Some(*cursor)
     }
 
     fn path_to_cursor(&self, cursor: &NodeIndex) -> Option<String> {
@@ -1695,6 +1722,7 @@ mod tests {
     use super::test_helpers::*;
     use super::*;
 
+    use crate::action::CollapseScope::*;
     use crate::document::Document;
     use crate::sexp::core::{invariants, NodeIndex};
 
@@ -1719,6 +1747,8 @@ mod tests {
         NextIndentationChange,
         PrevIndentationChange,
         FocusBottom,
+        Collapse(CollapseScope, Option<usize>),
+        Expand(CollapseScope, Option<usize>),
     }
 
     use Action::*;
@@ -1748,6 +1778,8 @@ mod tests {
                 FocusBottom => self
                     .bottom_screen_line_and_cursor()
                     .map(|(_, cursor)| cursor),
+                Collapse(scope, depth) => self.collapse_node(&current_cursor, scope, depth.map(nz)),
+                Expand(scope, depth) => self.expand_node(&current_cursor, scope, depth.map(nz)),
             }
         }
     }
@@ -2226,6 +2258,113 @@ mod tests {
         Left => NodeIndex(5) Collapsed(7)
         Left => NodeIndex(0)
         ");
+    }
+
+    #[test]
+    fn test_explicit_collapsing_while_on_closing_paren() {
+        let mut doc = new_doc(b"(1 2 3 #||#)((a 1)(b (2 3))(c (4 (5 6) #||#)))");
+        assert_snapshot!(dump(&doc), @r"
+         0..=1  : (1
+         2..=2  :  2
+         3..=3  :  3
+         4..=4  :  #||#
+         5..=5  : )
+         6..=10 : ((a 1)
+        11..=13 :  (b (
+        14..=14 :    2
+        15..=17 :    3))
+        18..=20 :  (c (
+        21..=21 :    4
+        22..=23 :    (5
+        24..=25 :     6)
+        26..=26 :    #||#
+        27..=29 : )))
+        ");
+
+        let mut f = |n, actions| {
+            // Expand everything
+            doc.expand_node(&NodeIndex(0), NodeAndSiblings, None);
+            show_cursor_movements(&mut doc, NodeIndex(n), actions)
+        };
+
+        // Without siblings, shallow
+        assert_snapshot!(
+            f(5, vec![Collapse(NodeOnly, Some(1))]),
+            @"Collapse(NodeOnly, Some(1)) => NodeIndex(0) Collapsed(0)",
+        );
+        // Without siblings, deep
+        assert_snapshot!(
+            f(27, vec![Collapse(NodeOnly, None)]),
+            @"Collapse(NodeOnly, None) => NodeIndex(18) Collapsed(20) Collapsed(22)",
+        );
+
+        // With siblings, shallow
+        assert_snapshot!(
+            f(5, vec![Collapse(NodeAndSiblings, Some(1))]),
+            @"Collapse(NodeAndSiblings, Some(1)) => NodeIndex(0) Collapsed(0) Collapsed(6)",
+        );
+        // With siblings, deep
+        assert_snapshot!(
+            f(27, vec![Collapse(NodeAndSiblings, None)]),
+            @"Collapse(NodeAndSiblings, None) => NodeIndex(18) Collapsed(13) Collapsed(20) Collapsed(22)",
+        );
+    }
+
+    #[test]
+    fn test_explicit_expanding_while_on_closing_paren() {
+        // Expanding on a closing paren can open stuff above it.
+        let mut doc = new_doc(b"(1 (2 3) #| |# )");
+        assert_snapshot!(dump(&doc), @r"
+        0..=1  : (1
+        2..=3  :  (2
+        4..=5  :   3)
+        6..=6  :  #| |#
+        7..=7  : )
+        ");
+
+        let movements = show_cursor_movements(&mut doc, NodeIndex(2), vec![Left]);
+        assert_snapshot!(movements, @"Left => NodeIndex(2) Collapsed(2)");
+
+        let movements = show_cursor_movements(&mut doc, NodeIndex(7), vec![Expand(NodeOnly, None)]);
+        assert_snapshot!(movements, @"Expand(NodeOnly, None) => NodeIndex(7) Expanded(2)");
+    }
+
+    #[test]
+    fn test_collapsing_while_focused_on_singletons_is_weird_and_feels_buggy() {
+        let mut doc = new_doc(b"((1 2 (3 4) #||#))");
+        assert_snapshot!(dump(&doc), @r"
+        0..=2  : ((1
+        3..=3  :   2
+        4..=5  :   (3
+        6..=7  :    4)
+        8..=8  :   #||#
+        9..=10 : ))
+        ");
+
+        // When focused on the inner singleton, collapsing affects the inner list,
+        // rather than the singleton, which spans multiple lines. This feels weird?
+        // Should it bubble up to the collapsible thing that contains the singleton?
+        let movements = show_cursor_movements(
+            &mut doc,
+            NodeIndex(0),
+            vec![Right, Collapse(NodeOnly, Some(1))],
+        );
+        assert_snapshot!(movements, @r"
+        Right =>                       NodeIndex(1)
+        Collapse(NodeOnly, Some(1)) => NodeIndex(1) Collapsed(4)
+        ");
+
+        let mut doc = new_doc(b"((1 2 #||#))");
+        assert_snapshot!(dump(&doc), @r"
+        0..=2  : ((1
+        3..=3  :   2
+        4..=4  :   #||#
+        5..=6  : ))
+        ");
+        // In this case, trying to expand the closing paren will move you to the
+        // opening paren, but not collapse anything.
+        let movements = show_cursor_movements(&mut doc, NodeIndex(5), vec![Expand(NodeOnly, None)]);
+        assert_snapshot!(movements, @"Expand(NodeOnly, None) => NodeIndex(5)");
     }
 
     #[test]

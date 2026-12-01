@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 
-use crate::action::{Action, MovementMethod};
+use crate::action::{Action, CollapseScope, MovementMethod};
 use crate::dimensions::Dimensions;
 use crate::document::{ContentRange, Document};
 use crate::rendering::{AnsiColor, Attrs, StyledSegment, Text};
@@ -388,15 +388,15 @@ impl<D: Document> DocumentViewer<D> {
         }
     }
 
-    fn collapse_node_and_siblings(&mut self, depth: Option<usize>) {
+    fn collapse_node(&mut self, scope: CollapseScope, depth: Option<NonZeroUsize>) {
         self.keep_start_of_current_focus_in_same_spot_if_focus_doesnt_move_else(|me| {
-            me.doc.collapse_node_and_siblings(&me.current_focus, depth)
+            me.doc.collapse_node(&me.current_focus, scope, depth)
         });
     }
 
-    fn expand_node_and_siblings(&mut self, depth: Option<usize>) {
+    fn expand_node(&mut self, scope: CollapseScope, depth: Option<NonZeroUsize>) {
         self.keep_start_of_current_focus_in_same_spot_if_focus_doesnt_move_else(|me| {
-            me.doc.expand_node_and_siblings(&me.current_focus, depth)
+            me.doc.expand_node(&me.current_focus, scope, depth)
         });
     }
 
@@ -1380,8 +1380,8 @@ impl<D: Document> DocumentViewer<D> {
             Action::MoveCursorToPrevIndentationChange(n) => {
                 self.move_cursor_to_prev_indentation_change(n)
             }
-            Action::CollapseNodeAndSiblings(depth) => self.collapse_node_and_siblings(depth),
-            Action::ExpandNodeAndSiblings(depth) => self.expand_node_and_siblings(depth),
+            Action::CollapseNode(scope, depth) => self.collapse_node(scope, depth),
+            Action::ExpandNode(scope, depth) => self.expand_node(scope, depth),
             Action::ScrollViewportDown(n) => self.scroll_viewport_down(n),
             Action::ScrollViewportUp(n) => self.scroll_viewport_up(n),
             Action::PageDown(n) => self.page_down(n),
@@ -1895,11 +1895,13 @@ mod test {
     }
 
     fn collapse_node_and_siblings(depth: Option<usize>) -> Change {
-        Change::Action(Action::CollapseNodeAndSiblings(depth))
+        let depth = depth.map(nz);
+        Change::Action(Action::CollapseNode(CollapseScope::NodeAndSiblings, depth))
     }
 
     fn expand_node_and_siblings(depth: Option<usize>) -> Change {
-        Change::Action(Action::ExpandNodeAndSiblings(depth))
+        let depth = depth.map(nz);
+        Change::Action(Action::ExpandNode(CollapseScope::NodeAndSiblings, depth))
     }
 
     fn scroll_viewport_down(n: usize) -> Change {
@@ -1919,12 +1921,12 @@ mod test {
     }
 
     fn jump_down(n: Option<usize>) -> Change {
-        let n = n.map(NonZeroUsize::new).flatten();
+        let n = n.map(nz);
         Change::Action(Action::JumpDown(n))
     }
 
     fn jump_up(n: Option<usize>) -> Change {
-        let n = n.map(NonZeroUsize::new).flatten();
+        let n = n.map(nz);
         Change::Action(Action::JumpUp(n))
     }
 
@@ -2429,7 +2431,7 @@ mod test {
 
         let output = run(&mut viewer, vec![vec![collapse_node_and_siblings(None)]]);
         assert_snapshot!(output, @r"
-                           CollapseNodeAndSiblings(None)
+                           CollapseNode(NodeAndSiblings, None)
         ┌SI┬─L#┬─────────┐ ┌SI┬─L#┬─────────┐
         │ 0│*1 │ [(a 1)  │ │ 0│*1 │ […)     │
         │ 1│ 2 │  (b 1)) │ │ 1│ 3 │ (…)     │
@@ -2449,7 +2451,7 @@ mod test {
             ],
         );
         assert_snapshot!(output, @r"
-                           MoveCursorDown(2)     CollapseNodeAndSiblings(None)
+                           MoveCursorDown(2)     CollapseNode(NodeAndSiblings, None)
                            ScrollViewportDown(1)
         ┌SI┬─L#┬─────────┐ ┌SI┬─L#┬─────────┐    ┌SI┬─L#┬─────────┐
         │ 0│*1 │ [(a 1)  │ │ 0│ 2 │  (b 1)) │    │ 0│ 1 │ (…)     │
@@ -2476,7 +2478,7 @@ mod test {
             ],
         );
         assert_snapshot!(output, @r"
-                           MoveCursorDown(2)            ExpandNodeAndSiblings(None)
+                           MoveCursorDown(2)            ExpandNode(NodeAndSiblings, None)
                            CollapseOrMoveCursorLeftOrUp
                            MoveCursorDown(1)
                            CollapseOrMoveCursorLeftOrUp
@@ -2503,15 +2505,15 @@ mod test {
             ],
         );
         assert_snapshot!(output, @r"
-                              MoveCursorDown(3)                MoveCursorDown(1)
-                              CollapseNodeAndSiblings(Some(1)) MoveCursorUp(1)
-        ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐            ┌SI┬─L#┬────────────┐
-        │ 0│*1 │ [(a (      │ │ 0│*1 │ ((a [1))   │            │ 0│ 1 │ ((a (1*)   │
-        │ 1│ 2 │    1       │ │ 1│ 5 │  (b (      │            │ 1│ 5 │  (b (      │
-        │ 2│ 3 │    #||#    │ │ 2│ 6 │    2       │            │ 2│ 6 │    2       │
-        │ 3│ 4 │  ))        │ │ 3│ 7 │    #||#    │            │ 3│ 7 │    #||#    │
-        │ 4│ 5 │  (b (      │ │ 4│ 8 │ )))        │            │ 4│ 8 │ )))        │
-        └──┴───┴────────────┘ └──┴───┴────────────┘            └──┴───┴────────────┘
+                              MoveCursorDown(3)                      MoveCursorDown(1)
+                              CollapseNode(NodeAndSiblings, Some(1)) MoveCursorUp(1)
+        ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐                  ┌SI┬─L#┬────────────┐
+        │ 0│*1 │ [(a (      │ │ 0│*1 │ ([a (1))   │                  │ 0│ 1 │ ((a (1*)   │
+        │ 1│ 2 │    1       │ │ 1│ 5 │  (b (2)))  │                  │ 1│ 5 │  (b (2)))  │
+        │ 2│ 3 │    #||#    │ │ 2│ ~ │            │                  │ 2│ ~ │            │
+        │ 3│ 4 │  ))        │ │ 3│ ~ │            │                  │ 3│ ~ │            │
+        │ 4│ 5 │  (b (      │ │ 4│ ~ │            │                  │ 4│ ~ │            │
+        └──┴───┴────────────┘ └──┴───┴────────────┘                  └──┴───┴────────────┘
         ");
 
         let output = run(&mut viewer, vec![vec![press_left()]]);
