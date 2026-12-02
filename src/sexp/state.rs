@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 
 use crate::action::CollapseScope;
 use crate::sexp::core::{DocCore, DocumentToken, ListKind, NodeIndex};
@@ -425,6 +426,190 @@ impl DocState {
 
             next_sibling = self.core.node(sibling_index).next_sibling();
         }
+    }
+
+    fn incremental_collapse_or_expand_range(
+        &self,
+        node_index: NodeIndex,
+        scope: CollapseScope,
+    ) -> Range<NodeIndex> {
+        match scope {
+            CollapseScope::NodeOnly => match self.core.token(node_index).list_end_index() {
+                None => node_index..(node_index + 1),
+                Some(end_index) => node_index..end_index,
+            },
+            CollapseScope::NodeAndSiblings => match self.core.parent_index(node_index) {
+                None => NodeIndex(0)..self.next_top_level_node_index,
+                Some(parent_index) => {
+                    let end_index = self
+                        .core
+                        .token(parent_index)
+                        .list_end_index()
+                        .expect("a parent node should be a completed list");
+                    (parent_index + 1)..end_index
+                }
+            },
+        }
+    }
+
+    fn num_collapsible_parents(&self, mut node_index: NodeIndex) -> usize {
+        let mut num_collapsible_parents = 0;
+        while let Some(parent_index) = self.core.parent_index(node_index) {
+            if self.collapsible_nodes.contains_key(&parent_index) {
+                num_collapsible_parents += 1;
+            }
+            node_index = parent_index;
+        }
+        num_collapsible_parents
+    }
+
+    fn num_collapsible_parents_of_deepest_visible_expanded_node(
+        &self,
+        range: Range<NodeIndex>,
+    ) -> Option<usize> {
+        let mut max_seen = None;
+        let mut collapsibles = self.collapsible_nodes.range(range.start..);
+
+        while let Some((node_index, collapse_state)) = collapsibles.next() {
+            if range.end <= *node_index {
+                break;
+            }
+
+            match collapse_state {
+                CollapseState::Collapsed => {
+                    // Skip past hidden nodes in this sub-tree
+                    if let Some(end_index) = self.core.token(*node_index).list_end_index() {
+                        collapsibles = self.collapsible_nodes.range((end_index + 1)..);
+                    }
+                }
+                CollapseState::Expanded => {
+                    let num_collapsible_parents = self.num_collapsible_parents(*node_index);
+                    max_seen = Some(max_seen.map_or(num_collapsible_parents, |m| {
+                        usize::max(m, num_collapsible_parents)
+                    }));
+                }
+            }
+        }
+
+        max_seen
+    }
+
+    pub fn collapse_more(
+        &mut self,
+        node_index: NodeIndex,
+        scope: CollapseScope,
+        depth: NonZeroUsize,
+    ) {
+        let nodes_in_range = self.incremental_collapse_or_expand_range(node_index, scope);
+        let Some(num_collapsible_parents_of_deepest_visible_expanded_node) =
+            self.num_collapsible_parents_of_deepest_visible_expanded_node(nodes_in_range.clone())
+        else {
+            // Nothing to do if no visible expanded nodes.
+            return;
+        };
+
+        let num_collapsible_parents = self.num_collapsible_parents(node_index);
+
+        // Dumb way to do this. Collapse everything up to the desired depth, then
+        // expand back the visible range. This will collapse things that were hidden
+        // behind collapsed parents, which we maybe don't want.
+        // NEVER MIND, THIS WILL EXPAND THINGS THAT WERE COLLAPSED. WE DON'T WANT THIS.
+
+        // If `node_index` or a sibling is the deepest expanded, then these nums will be the same, and
+        // we'll want to collapse 1 level.
+        let collapse_depth = NonZeroUsize::new(
+            num_collapsible_parents_of_deepest_visible_expanded_node - num_collapsible_parents + 1,
+        )
+        .unwrap();
+
+        // Collapse to that depth.
+        self.set_collapse_state(
+            node_index,
+            CollapseState::Collapsed,
+            scope,
+            Some(collapse_depth),
+        );
+
+        // Now expand back out.
+        if let Some(expand_depth) =
+            NonZeroUsize::new(collapse_depth.get().saturating_sub(depth.get()))
+        {
+            self.set_collapse_state(
+                node_index,
+                CollapseState::Expanded,
+                scope,
+                Some(expand_depth),
+            );
+        }
+    }
+
+    fn num_collapsible_parents_of_shallowest_collapsed_node(
+        &self,
+        min_collapsible_parents: usize,
+        range: Range<NodeIndex>,
+    ) -> usize {
+        let mut min_seen = usize::MAX;
+        let mut collapsibles = self.collapsible_nodes.range(range.start..);
+
+        while let Some((node_index, collapse_state)) = collapsibles.next() {
+            if range.end <= *node_index {
+                break;
+            }
+
+            let node_collapse_depth = self.num_collapsible_parents(*node_index);
+
+            match collapse_state {
+                CollapseState::Collapsed => {
+                    min_seen = usize::min(min_seen, node_collapse_depth);
+                    // If we've found a collapsed node at the shallowest depth possible,
+                    // let's quit early.
+                    if min_seen == min_collapsible_parents {
+                        return min_seen;
+                    }
+                }
+                CollapseState::Expanded => (),
+            }
+
+            // If the node is as deep or deeper than the shallowest value, we can skip
+            // over its contents.
+            if min_seen <= node_collapse_depth {
+                if let Some(end_index) = self.core.token(*node_index).list_end_index() {
+                    collapsibles = self.collapsible_nodes.range((end_index + 1)..);
+                }
+            }
+        }
+
+        min_seen
+    }
+
+    pub fn expand_more(
+        &mut self,
+        node_index: NodeIndex,
+        scope: CollapseScope,
+        depth: NonZeroUsize,
+    ) {
+        let nodes_in_range = self.incremental_collapse_or_expand_range(node_index, scope);
+        let num_collapse_parents_of_node = self.num_collapsible_parents(node_index);
+        let min_collapsible_parents_of_shallowest_collapsed_node = self
+            .num_collapsible_parents_of_shallowest_collapsed_node(
+                num_collapse_parents_of_node,
+                nodes_in_range.clone(),
+            );
+
+        // These two min values will be the same if `node_index` or a sibling is collapsed,
+        // in which case we want to expand one (or N) levels.
+        let depth_to_expand = NonZeroUsize::new(
+            min_collapsible_parents_of_shallowest_collapsed_node - num_collapse_parents_of_node
+                + depth.get(),
+        )
+        .unwrap();
+
+        self.set_collapse_state(
+            node_index,
+            CollapseState::Expanded,
+            scope,
+            Some(depth_to_expand),
+        );
     }
 
     pub fn first_logical_line(&self) -> Option<LogicalLine> {

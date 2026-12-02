@@ -366,6 +366,21 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                                 None => Some(Action::FocusBottom),
                                 Some(n) => Some(Action::MoveToLineNumber(n)),
                             },
+                            Key::Char(ch @ ('-' | '=' | '_' | '+')) => {
+                                NonZeroUsize::new(count_or_1).map(|depth| {
+                                    let scope = match ch {
+                                        '-' | '=' => CollapseScope::NodeOnly,
+                                        '_' | '+' => CollapseScope::NodeAndSiblings,
+                                        _ => unreachable!(),
+                                    };
+
+                                    match ch {
+                                        '-' | '_' => Action::CollapseMore(scope, depth),
+                                        '=' | '+' => Action::ExpandMore(scope, depth),
+                                        _ => unreachable!(),
+                                    }
+                                })
+                            }
                             Key::Ctrl('e') => Some(Action::ScrollViewportDown(count_or_1)),
                             Key::Ctrl('y') => Some(Action::ScrollViewportUp(count_or_1)),
                             Key::PageDown => Some(Action::PageDown(count_or_1)),

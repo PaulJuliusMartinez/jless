@@ -400,6 +400,18 @@ impl<D: Document> DocumentViewer<D> {
         });
     }
 
+    fn collapse_more(&mut self, scope: CollapseScope, depth: NonZeroUsize) {
+        self.keep_start_of_current_focus_in_same_spot_if_focus_doesnt_move_else(|me| {
+            me.doc.collapse_more(&me.current_focus, scope, depth)
+        });
+    }
+
+    fn expand_more(&mut self, scope: CollapseScope, depth: NonZeroUsize) {
+        self.keep_start_of_current_focus_in_same_spot_if_focus_doesnt_move_else(|me| {
+            me.doc.expand_more(&me.current_focus, scope, depth)
+        });
+    }
+
     fn move_cursor_to_first_sibling(&mut self) {
         if let Some(new_cursor) = self.doc.move_cursor_to_first_sibling(&self.current_focus) {
             self.current_focus = new_cursor;
@@ -1382,6 +1394,8 @@ impl<D: Document> DocumentViewer<D> {
             }
             Action::CollapseNode(scope, depth) => self.collapse_node(scope, depth),
             Action::ExpandNode(scope, depth) => self.expand_node(scope, depth),
+            Action::CollapseMore(scope, depth) => self.collapse_more(scope, depth),
+            Action::ExpandMore(scope, depth) => self.expand_more(scope, depth),
             Action::ScrollViewportDown(n) => self.scroll_viewport_down(n),
             Action::ScrollViewportUp(n) => self.scroll_viewport_up(n),
             Action::PageDown(n) => self.page_down(n),

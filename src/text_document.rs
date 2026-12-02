@@ -567,6 +567,24 @@ impl Document for TextDocument {
         None
     }
 
+    fn collapse_more(
+        &mut self,
+        _cursor: &Cursor,
+        _scope: CollapseScope,
+        _depth: NonZeroUsize,
+    ) -> Option<Cursor> {
+        None
+    }
+
+    fn expand_more(
+        &mut self,
+        _cursor: &Cursor,
+        _scope: CollapseScope,
+        _depth: NonZeroUsize,
+    ) -> Option<Cursor> {
+        None
+    }
+
     fn path_to_cursor(&self, _cursor: &Self::Cursor) -> Option<String> {
         None
     }
