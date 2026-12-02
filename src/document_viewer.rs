@@ -2490,6 +2490,34 @@ mod test {
         ");
     }
 
+    // This is a bug!!
+    #[test]
+    #[should_panic(expected = "`screen_line` should exist after top line and before EOF")]
+    fn test_regression() {
+        let mut viewer = init_sexp(b"((a (1 #||#)) (b (2 #||#)))", 10, 5, 3);
+        let output = run(
+            &mut viewer,
+            vec![
+                vec![move_cursor_down(3), collapse_node_and_siblings(Some(1))],
+                vec![move_cursor_down(1), move_cursor_up(1)],
+            ],
+        );
+        assert_snapshot!(output, @r"
+                              MoveCursorDown(3)                MoveCursorDown(1)
+                              CollapseNodeAndSiblings(Some(1)) MoveCursorUp(1)
+        ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐            ┌SI┬─L#┬────────────┐
+        │ 0│*1 │ [(a (      │ │ 0│*1 │ ((a [1))   │            │ 0│ 1 │ ((a (1*)   │
+        │ 1│ 2 │    1       │ │ 1│ 5 │  (b (      │            │ 1│ 5 │  (b (      │
+        │ 2│ 3 │    #||#    │ │ 2│ 6 │    2       │            │ 2│ 6 │    2       │
+        │ 3│ 4 │  ))        │ │ 3│ 7 │    #||#    │            │ 3│ 7 │    #||#    │
+        │ 4│ 5 │  (b (      │ │ 4│ 8 │ )))        │            │ 4│ 8 │ )))        │
+        └──┴───┴────────────┘ └──┴───┴────────────┘            └──┴───┴────────────┘
+        ");
+
+        let output = run(&mut viewer, vec![vec![press_left()]]);
+        assert_snapshot!(output, @r"");
+    }
+
     #[test]
     fn test_move_to_adjacent_sibling_forgets_desired_depth_after_other_movement() {
         let text = b"((a ((x (1 2)) (y 3))) (b 4))";
