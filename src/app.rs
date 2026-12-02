@@ -63,6 +63,7 @@ enum InputState {
     PendingPCommand,
     PendingYCommand,
     PendingZCommand,
+    PendingRepeat(char),
     WaitingForAnyKeyPress,
 }
 
@@ -175,6 +176,22 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
         }
     }
 
+    fn collapse_action(ch: char, depth: Option<NonZeroUsize>) -> Option<Action> {
+        debug_assert!(matches!(ch, 'c' | 'e' | 'C' | 'E'));
+
+        let scope = match ch {
+            'c' | 'e' => CollapseScope::NodeOnly,
+            'C' | 'E' => CollapseScope::NodeAndSiblings,
+            _ => unreachable!(),
+        };
+
+        match ch {
+            'c' | 'C' => Some(Action::CollapseNode(scope, depth)),
+            'e' | 'E' => Some(Action::ExpandNode(scope, depth)),
+            _ => unreachable!(),
+        }
+    }
+
     pub fn handle_tty_event(&mut self, tty_event: TermionEvent) -> Option<Break> {
         // Handle this state separately. Technically this will also trigger on any mouse events,
         // but we disable mouse input when we enter this state, so it shouldn't be a problem.
@@ -195,12 +212,16 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
         let action = match tty_event {
             TermionEvent::Unsupported(_) => return None,
             TermionEvent::Mouse(mouse_event) => {
-                self.input_buffer.clear();
-                match mouse_event {
+                let action = match mouse_event {
                     TermionMousePress(WheelUp, _, _) => Some(Action::ScrollViewportUp(3)),
                     TermionMousePress(WheelDown, _, _) => Some(Action::ScrollViewportDown(3)),
                     _ => return None,
-                }
+                };
+
+                self.input_state = InputState::Default;
+                self.input_buffer.clear();
+
+                action
             }
             TermionEvent::Key(key_event) => match self.input_state {
                 InputState::WaitingForAnyKeyPress => {
@@ -241,6 +262,22 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                         _ => None,
                     }
                 }
+                InputState::PendingRepeat(prev_ch) => match key_event {
+                    Key::Char(ch @ ('c' | 'C' | 'e' | 'E')) if prev_ch == ch => {
+                        self.input_state = InputState::Default;
+                        self.input_buffer.clear();
+
+                        let depth = None;
+                        Self::collapse_action(ch, depth)
+                    }
+                    _ => {
+                        // If we don't repeat the character, we reset our input state and
+                        // reprocess it as a regular event.
+                        self.input_state = InputState::Default;
+                        self.input_buffer.clear();
+                        return self.handle_tty_event(tty_event);
+                    }
+                },
                 InputState::Default => match key_event {
                     Key::Char('q') | Key::Ctrl('c') => {
                         // Immediately return; we are quitting the program.
@@ -272,6 +309,23 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                         self.buffer_input(b'z');
                         None
                     }
+                    Key::Char(ch @ ('c' | 'e' | 'C' | 'E')) => {
+                        let count = self.try_parse_input_buffer_as_number();
+                        let count_or_1 = count.unwrap_or(1);
+
+                        // If we didn't provide a count, then we wait for a repeat
+                        // to potentially do a deep collapse/expand.
+                        if count.is_none() {
+                            self.input_state = InputState::PendingRepeat(ch);
+                            self.buffer_input(ch as u8);
+                        }
+
+                        match NonZeroUsize::new(count_or_1) {
+                            // This shouldn't happen
+                            None => None,
+                            depth @ Some(_) => Self::collapse_action(ch, depth),
+                        }
+                    }
                     // These inputs always clear [input_buffer]. (Some of them may use it.)
                     _ => {
                         let count = self.try_parse_input_buffer_as_number();
@@ -301,28 +355,6 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                             }
                             Key::Char('b') => {
                                 Some(Action::MoveCursorToPrevIndentationChange(count_or_1))
-                            }
-                            // c/e will shallowly collapse/expand the current node.
-                            // C/E will shallowly collapse/expand the current node and all its
-                            // siblings.
-                            Key::Char(ch @ ('c' | 'e' | 'C' | 'E')) => {
-                                let scope = match ch {
-                                    'c' | 'e' => CollapseScope::NodeOnly,
-                                    'C' | 'E' => CollapseScope::NodeAndSiblings,
-                                    _ => unreachable!(),
-                                };
-                                match NonZeroUsize::new(count_or_1) {
-                                    // This shouldn't happen
-                                    None => None,
-                                    depth @ Some(_) => {
-                                        let action = match ch {
-                                            'c' | 'C' => Action::CollapseNode(scope, depth),
-                                            'e' | 'E' => Action::ExpandNode(scope, depth),
-                                            _ => unreachable!(),
-                                        };
-                                        Some(action)
-                                    }
-                                }
                             }
                             Key::Home => Some(Action::FocusTop),
                             Key::End => Some(Action::FocusBottom),

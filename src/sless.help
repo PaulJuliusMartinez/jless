@@ -82,6 +82,14 @@
                    collapse/expand the target nodes [4mN[0m levels to the
                    given depth.
 
+       Hitting any of the above keys twice will deeply collapse/expand the
+       target nodes:
+
+  cc               Deeply collapse the focused node.
+  CC               Deeply collapse the focused node and all its siblings.
+  ee               Deeply expand   the focused node.
+  EE               Deeply expand   the focused node and all its siblings.
+
                                     [1mSCROLLING[0m
 
   ^e            *  Scroll down one line (or [4mN[0m lines).
