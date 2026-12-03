@@ -85,7 +85,12 @@ enum Command {
 }
 
 // Help contents that we pipe to less.
-const HELP: &str = std::include_str!("./jless.help");
+const HELP: &str = concat!(
+    "\x1b[0m\n                      jless ",
+    env!("CARGO_PKG_VERSION"),
+    " - a terminal JSON viewer\n",
+    include_str!("./jless.help"),
+);
 
 pub const MAX_BUFFER_SIZE: usize = 9;
 const BELL: &str = "\x07";
