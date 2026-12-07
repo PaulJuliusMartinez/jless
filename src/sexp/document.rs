@@ -1404,11 +1404,11 @@ impl Document for SexpDocument {
         &mut self,
         cursor: &NodeIndex,
         scope: CollapseScope,
-        depth: Option<NonZeroUsize>,
+        levels: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor> {
         let node_to_collapse = self.node_to_expand_or_collapse(cursor);
         self.state
-            .set_collapse_state(node_to_collapse, Collapsed, scope, depth);
+            .set_collapse_state(node_to_collapse, Collapsed, scope, levels);
         Some(node_to_collapse)
     }
 
@@ -1416,11 +1416,11 @@ impl Document for SexpDocument {
         &mut self,
         cursor: &NodeIndex,
         scope: CollapseScope,
-        depth: Option<NonZeroUsize>,
+        levels: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor> {
         let node_to_expand = self.node_to_expand_or_collapse(cursor);
         self.state
-            .set_collapse_state(node_to_expand, Expanded, scope, depth);
+            .set_collapse_state(node_to_expand, Expanded, scope, levels);
         // When we expand, the currently focused node should still be visible, even if
         // it's a closing paren, so no reason to change it.
         Some(*cursor)
@@ -1778,8 +1778,10 @@ mod tests {
                 FocusBottom => self
                     .bottom_screen_line_and_cursor()
                     .map(|(_, cursor)| cursor),
-                Collapse(scope, depth) => self.collapse_node(&current_cursor, scope, depth.map(nz)),
-                Expand(scope, depth) => self.expand_node(&current_cursor, scope, depth.map(nz)),
+                Collapse(scope, levels) => {
+                    self.collapse_node(&current_cursor, scope, levels.map(nz))
+                }
+                Expand(scope, levels) => self.expand_node(&current_cursor, scope, levels.map(nz)),
             }
         }
     }

@@ -34,8 +34,8 @@ pub enum Action {
     MoveCursorToNextIndentationChange(usize),
     MoveCursorToPrevIndentationChange(usize),
 
-    CollapseNode(CollapseScope, Option<NonZeroUsize>),
-    ExpandNode(CollapseScope, Option<NonZeroUsize>),
+    CollapseNode(CollapseScope, Option<usize>),
+    ExpandNode(CollapseScope, Option<usize>),
 
     ScrollViewportDown(usize),
     ScrollViewportUp(usize),

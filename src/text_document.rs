@@ -553,7 +553,7 @@ impl Document for TextDocument {
         &mut self,
         _cursor: &Cursor,
         _scope: CollapseScope,
-        _depth: Option<NonZeroUsize>,
+        _levels: Option<NonZeroUsize>,
     ) -> Option<Cursor> {
         None
     }
@@ -562,7 +562,7 @@ impl Document for TextDocument {
         &mut self,
         _cursor: &Cursor,
         _scope: CollapseScope,
-        _depth: Option<NonZeroUsize>,
+        _levels: Option<NonZeroUsize>,
     ) -> Option<Cursor> {
         None
     }

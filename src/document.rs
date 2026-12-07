@@ -189,14 +189,14 @@ pub trait Document {
         &mut self,
         cursor: &Self::Cursor,
         scope: CollapseScope,
-        depth: Option<NonZeroUsize>,
+        levels: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor>;
 
     fn expand_node(
         &mut self,
         cursor: &Self::Cursor,
         scope: CollapseScope,
-        depth: Option<NonZeroUsize>,
+        levels: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor>;
 
     fn path_to_cursor(&self, cursor: &Self::Cursor) -> Option<String>;

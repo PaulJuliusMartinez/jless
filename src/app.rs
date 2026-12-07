@@ -176,7 +176,7 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
         }
     }
 
-    fn collapse_action(ch: char, depth: Option<NonZeroUsize>) -> Option<Action> {
+    fn collapse_action(ch: char, levels: Option<usize>) -> Option<Action> {
         debug_assert!(matches!(ch, 'c' | 'e' | 'C' | 'E'));
 
         let scope = match ch {
@@ -186,8 +186,8 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
         };
 
         match ch {
-            'c' | 'C' => Some(Action::CollapseNode(scope, depth)),
-            'e' | 'E' => Some(Action::ExpandNode(scope, depth)),
+            'c' | 'C' => Some(Action::CollapseNode(scope, levels)),
+            'e' | 'E' => Some(Action::ExpandNode(scope, levels)),
             _ => unreachable!(),
         }
     }
@@ -267,8 +267,8 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                         self.input_state = InputState::Default;
                         self.input_buffer.clear();
 
-                        let depth = None;
-                        Self::collapse_action(ch, depth)
+                        let levels = None;
+                        Self::collapse_action(ch, levels)
                     }
                     _ => {
                         // If we don't repeat the character, we reset our input state and
@@ -320,11 +320,7 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                             self.buffer_input(ch as u8);
                         }
 
-                        match NonZeroUsize::new(count_or_1) {
-                            // This shouldn't happen
-                            None => None,
-                            depth @ Some(_) => Self::collapse_action(ch, depth),
-                        }
+                        Self::collapse_action(ch, Some(count_or_1))
                     }
                     // These inputs always clear [input_buffer]. (Some of them may use it.)
                     _ => {

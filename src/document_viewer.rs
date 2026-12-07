@@ -388,16 +388,30 @@ impl<D: Document> DocumentViewer<D> {
         }
     }
 
-    fn collapse_node(&mut self, scope: CollapseScope, depth: Option<NonZeroUsize>) {
-        self.keep_start_of_current_focus_in_same_spot_if_focus_doesnt_move_else(|me| {
-            me.doc.collapse_node(&me.current_focus, scope, depth)
-        });
+    fn ignore_explicit_zero_levels(levels: Option<usize>) -> Option<Option<NonZeroUsize>> {
+        match levels {
+            None => Some(None),
+            Some(n) => match NonZeroUsize::new(n) {
+                None => None,
+                Some(n) => Some(Some(n)),
+            },
+        }
     }
 
-    fn expand_node(&mut self, scope: CollapseScope, depth: Option<NonZeroUsize>) {
-        self.keep_start_of_current_focus_in_same_spot_if_focus_doesnt_move_else(|me| {
-            me.doc.expand_node(&me.current_focus, scope, depth)
-        });
+    fn collapse_node(&mut self, scope: CollapseScope, levels: Option<usize>) {
+        if let Some(levels) = Self::ignore_explicit_zero_levels(levels) {
+            self.keep_start_of_current_focus_in_same_spot_if_focus_doesnt_move_else(|me| {
+                me.doc.collapse_node(&me.current_focus, scope, levels)
+            });
+        }
+    }
+
+    fn expand_node(&mut self, scope: CollapseScope, levels: Option<usize>) {
+        if let Some(levels) = Self::ignore_explicit_zero_levels(levels) {
+            self.keep_start_of_current_focus_in_same_spot_if_focus_doesnt_move_else(|me| {
+                me.doc.expand_node(&me.current_focus, scope, levels)
+            });
+        }
     }
 
     fn move_cursor_to_first_sibling(&mut self) {
@@ -1380,8 +1394,8 @@ impl<D: Document> DocumentViewer<D> {
             Action::MoveCursorToPrevIndentationChange(n) => {
                 self.move_cursor_to_prev_indentation_change(n)
             }
-            Action::CollapseNode(scope, depth) => self.collapse_node(scope, depth),
-            Action::ExpandNode(scope, depth) => self.expand_node(scope, depth),
+            Action::CollapseNode(scope, levels) => self.collapse_node(scope, levels),
+            Action::ExpandNode(scope, levels) => self.expand_node(scope, levels),
             Action::ScrollViewportDown(n) => self.scroll_viewport_down(n),
             Action::ScrollViewportUp(n) => self.scroll_viewport_up(n),
             Action::PageDown(n) => self.page_down(n),
@@ -1894,14 +1908,12 @@ mod test {
         Change::Action(Action::MoveCursorToPrevSiblingOrUp(n))
     }
 
-    fn collapse_node_and_siblings(depth: Option<usize>) -> Change {
-        let depth = depth.map(nz);
-        Change::Action(Action::CollapseNode(CollapseScope::NodeAndSiblings, depth))
+    fn collapse_node_and_siblings(levels: Option<usize>) -> Change {
+        Change::Action(Action::CollapseNode(CollapseScope::NodeAndSiblings, levels))
     }
 
-    fn expand_node_and_siblings(depth: Option<usize>) -> Change {
-        let depth = depth.map(nz);
-        Change::Action(Action::ExpandNode(CollapseScope::NodeAndSiblings, depth))
+    fn expand_node_and_siblings(levels: Option<usize>) -> Change {
+        Change::Action(Action::ExpandNode(CollapseScope::NodeAndSiblings, levels))
     }
 
     fn scroll_viewport_down(n: usize) -> Change {
