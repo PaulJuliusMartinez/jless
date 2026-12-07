@@ -90,6 +90,19 @@
   ee               Deeply expand   the focused node.
   EE               Deeply expand   the focused node and all its siblings.
 
+       These commands can used to incrementally collapse and expand nodes:
+
+  -             *  Collapse the focused node more.
+  _             *  Collapse the focused node and all its siblings more.
+  =             *  Expand   the focused node more.
+  +             *  Expand   the focused node and all its siblings more.
+
+                   The -/_ commands find the deepest visible expanded node
+                   in scope and collapse all the nodes at that level and
+                   the [4mN - 1[0m levels before it. The =/+ commands find the
+                   shallowest collapsed node in scope and expand all the nodes
+                   at that level and the [4mN - 1[0m levels beyond it.
+
                                     [1mSCROLLING[0m
 
   ^e            *  Scroll down one line (or [4mN[0m lines).

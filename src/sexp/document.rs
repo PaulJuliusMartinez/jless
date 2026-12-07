@@ -1426,6 +1426,30 @@ impl Document for SexpDocument {
         Some(*cursor)
     }
 
+    fn collapse_more(
+        &mut self,
+        cursor: &NodeIndex,
+        scope: CollapseScope,
+        levels: NonZeroUsize,
+    ) -> Option<Self::Cursor> {
+        let node_to_collapse = self.node_to_expand_or_collapse(cursor);
+        self.state.collapse_more(node_to_collapse, scope, levels);
+        Some(node_to_collapse)
+    }
+
+    fn expand_more(
+        &mut self,
+        cursor: &NodeIndex,
+        scope: CollapseScope,
+        levels: NonZeroUsize,
+    ) -> Option<Self::Cursor> {
+        let node_to_expand = self.node_to_expand_or_collapse(cursor);
+        self.state.expand_more(node_to_expand, scope, levels);
+        // When we expand, the currently focused node should still be visible, even if
+        // it's a closing paren, so no reason to change it.
+        Some(*cursor)
+    }
+
     fn path_to_cursor(&self, cursor: &NodeIndex) -> Option<String> {
         let path = DataNodePath::build(&self.state.core, *cursor)?;
         Some(path.format_for_status_bar(&self.state.core))

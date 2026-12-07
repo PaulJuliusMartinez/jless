@@ -36,6 +36,8 @@ pub enum Action {
 
     CollapseNode(CollapseScope, Option<usize>),
     ExpandNode(CollapseScope, Option<usize>),
+    CollapseMore(CollapseScope, usize),
+    ExpandMore(CollapseScope, usize),
 
     ScrollViewportDown(usize),
     ScrollViewportUp(usize),
@@ -93,6 +95,8 @@ impl Action {
             Action::NoOp
             | Action::CollapseNode(_, _)
             | Action::ExpandNode(_, _)
+            | Action::CollapseMore(_, _)
+            | Action::ExpandMore(_, _)
             | Action::ScrollViewportDown(_)
             | Action::ScrollViewportUp(_)
             | Action::PageDown(_)

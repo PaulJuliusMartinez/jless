@@ -199,6 +199,20 @@ pub trait Document {
         levels: Option<NonZeroUsize>,
     ) -> Option<Self::Cursor>;
 
+    fn collapse_more(
+        &mut self,
+        cursor: &Self::Cursor,
+        scope: CollapseScope,
+        levels: NonZeroUsize,
+    ) -> Option<Self::Cursor>;
+
+    fn expand_more(
+        &mut self,
+        cursor: &Self::Cursor,
+        scope: CollapseScope,
+        levels: NonZeroUsize,
+    ) -> Option<Self::Cursor>;
+
     fn path_to_cursor(&self, cursor: &Self::Cursor) -> Option<String>;
 
     // Search

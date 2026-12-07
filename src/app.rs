@@ -362,6 +362,22 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                                 None => Some(Action::FocusBottom),
                                 Some(n) => Some(Action::MoveToLineNumber(n)),
                             },
+                            Key::Char(ch @ ('-' | '=' | '_' | '+')) => {
+                                let levels = count_or_1;
+                                let scope = match ch {
+                                    '-' | '=' => CollapseScope::NodeOnly,
+                                    '_' | '+' => CollapseScope::NodeAndSiblings,
+                                    _ => unreachable!(),
+                                };
+
+                                let action = match ch {
+                                    '-' | '_' => Action::CollapseMore(scope, levels),
+                                    '=' | '+' => Action::ExpandMore(scope, levels),
+                                    _ => unreachable!(),
+                                };
+
+                                Some(action)
+                            }
                             Key::Ctrl('e') => Some(Action::ScrollViewportDown(count_or_1)),
                             Key::Ctrl('y') => Some(Action::ScrollViewportUp(count_or_1)),
                             Key::PageDown => Some(Action::PageDown(count_or_1)),

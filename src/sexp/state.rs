@@ -466,6 +466,88 @@ impl DocState {
         }
     }
 
+    pub fn collapse_more(
+        &mut self,
+        node_index: NodeIndex,
+        scope: CollapseScope,
+        levels: NonZeroUsize,
+    ) {
+        let mut seen_any_expanded = false;
+        let mut depth_of_deepest_visible_expanded_node = 0;
+
+        self.iter_collapsible_nodes_mut(
+            node_index,
+            scope,
+            WhichNodes::VisibleAndExpanded,
+            None,
+            |_node_index, _collapse_state, depth, _max_depth| {
+                seen_any_expanded = true;
+                depth_of_deepest_visible_expanded_node =
+                    usize::max(depth_of_deepest_visible_expanded_node, depth);
+            },
+        );
+
+        if !seen_any_expanded {
+            // Nothing to do if no visible expanded nodes.
+            return;
+        };
+
+        // If `levels` is 1, then we only want to collapse that deepest level.
+        let min_depth_to_collapse = depth_of_deepest_visible_expanded_node - (levels.get() - 1);
+
+        self.iter_collapsible_nodes_mut(
+            node_index,
+            scope,
+            WhichNodes::VisibleAndExpanded,
+            Some(depth_of_deepest_visible_expanded_node),
+            |_node_index, collapse_state, depth, _max_depth| {
+                if min_depth_to_collapse <= depth {
+                    *collapse_state = Collapsed;
+                }
+            },
+        );
+    }
+
+    pub fn expand_more(
+        &mut self,
+        node_index: NodeIndex,
+        scope: CollapseScope,
+        levels: NonZeroUsize,
+    ) {
+        let mut depth_of_shallowest_collapsed_node = usize::MAX;
+
+        self.iter_collapsible_nodes_mut(
+            node_index,
+            scope,
+            WhichNodes::Visible,
+            None,
+            |_node_index, collapse_state, depth, max_depth| {
+                if collapse_state.is_collapsed() && depth < depth_of_shallowest_collapsed_node {
+                    depth_of_shallowest_collapsed_node = depth;
+                    *max_depth = depth;
+                }
+            },
+        );
+
+        if depth_of_shallowest_collapsed_node == usize::MAX {
+            // Everything is expanded already.
+            return;
+        }
+
+        // If the node itself (or a sibling) is collapsed, then
+        // `depth_of_shallowest_collapsed_node` will be 0, and we want to expand
+        // at least 1 level.
+        let depth_to_expand =
+            NonZeroUsize::new(depth_of_shallowest_collapsed_node + levels.get()).unwrap();
+
+        self.set_collapse_state(
+            node_index,
+            CollapseState::Expanded,
+            scope,
+            Some(depth_to_expand),
+        );
+    }
+
     pub fn first_logical_line(&self) -> Option<LogicalLine> {
         self.logical_lines_by_start_index
             .first_key_value()
@@ -561,6 +643,10 @@ pub(super) mod test_helpers {
                 .collapsible_nodes
                 .get_mut(&NodeIndex(node_index))
                 .unwrap() = Expanded
+        }
+
+        pub fn expand_all(&mut self) {
+            self.deep_set_collapse_state(NodeIndex(0), Expanded, CollapseScope::NodeAndSiblings);
         }
     }
 
@@ -815,6 +901,90 @@ mod tests {
     fn test_cant_expand_closing_parens() {
         let mut doc = new_doc(b"(1 #||#)");
         doc.set_collapse_state(NodeIndex(3), Expanded, NodeOnly, None);
+    }
+
+    fn print_collapse_more_changes(
+        doc: &mut DocState,
+        node_index: usize,
+        scope: CollapseScope,
+        levels: usize,
+    ) -> String {
+        let levels = nz(levels);
+        let (result, ()) = doc.compute_collapse_state_changes_from(|doc| {
+            doc.collapse_more(NodeIndex(node_index), scope, levels)
+        });
+
+        result
+    }
+
+    fn print_expand_more_changes(
+        doc: &mut DocState,
+        node_index: usize,
+        scope: CollapseScope,
+        levels: usize,
+    ) -> String {
+        let levels = nz(levels);
+        let (result, ()) = doc.compute_collapse_state_changes_from(|doc| {
+            doc.expand_more(NodeIndex(node_index), scope, levels)
+        });
+
+        result
+    }
+
+    #[test]
+    fn test_collapse_and_expand_more() {
+        let mut doc = new_doc(b"(0 (2 (4 6)) (9 (11 13))) (17 (19 (21 23)))");
+        assert_snapshot!(doc.dump_all_logical_lines(), @r"
+         0..=1  : (0
+         2..=3  :  (2
+         4..=5  :   (4
+         6..=8  :    6))
+         9..=10 :  (9
+        11..=12 :   (11
+        13..=16 :    13)))
+        17..=18 : (17
+        19..=20 :  (19
+        21..=22 :   (21
+        23..=26 :    23)))
+        ");
+
+        let d = &mut doc;
+        let c = print_collapse_more_changes;
+        let e = print_expand_more_changes;
+
+        // Collapse one level, and then expand it back
+        assert_snapshot!(c(d, 0, NodeOnly, 1), @"Collapsed(4) Collapsed(11)");
+        assert_snapshot!(e(d, 0, NodeOnly, 1), @"Expanded(4) Expanded(11)");
+
+        // Collapse two levels
+        assert_snapshot!(c(d, 0, NodeOnly, 2), @"Collapsed(2) Collapsed(4) Collapsed(9) Collapsed(11)");
+
+        // Partially expand/collapse one level, then collapse/expand one level more.
+        d.expand(9);
+        assert_snapshot!(c(d, 0, NodeOnly, 1), @"Collapsed(9)");
+        d.expand(9);
+        assert_snapshot!(e(d, 0, NodeOnly, 1), @"Expanded(2)");
+
+        // Reset, then do the same things, but using NodeAndSiblings
+        d.expand_all();
+        assert_snapshot!(c(d, 0, NodeOnly, 2), @"Collapsed(2) Collapsed(4) Collapsed(9) Collapsed(11)");
+        d.expand(9);
+        assert_snapshot!(c(d, 2, NodeAndSiblings, 1), @"Collapsed(9)");
+        d.expand(9);
+        assert_snapshot!(e(d, 2, NodeAndSiblings, 1), @"Expanded(2)");
+
+        // There's a hidden expanded node (4) behind a collapsed node. We collapse
+        // other nodes at that depth, but it doesn't affect the hidden node.
+        d.expand_all();
+        d.collapse(2);
+        assert_snapshot!(c(d, 0, NodeOnly, 3), @"Collapsed(0) Collapsed(9) Collapsed(11)");
+
+        // Check collapsing siblings
+        assert_snapshot!(c(d, 0, NodeAndSiblings, 2), @"Collapsed(19) Collapsed(21)");
+        assert_snapshot!(e(d, 17, NodeAndSiblings, 1), @"Expanded(0)");
+
+        // One last check for non-top-level nodes, node only
+        assert_snapshot!(e(d, 9, NodeOnly, 2), @"Expanded(9) Expanded(11)");
     }
 
     #[test]
