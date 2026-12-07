@@ -64,7 +64,11 @@ impl InitialNestedCollapseStateForTopLevelNodes {
         }
     }
 
-    fn update(&mut self, collapse_state: CollapseState, levels: Option<NonZeroUsize>) {
+    fn update_shallow_collapse_states(
+        &mut self,
+        collapse_state: CollapseState,
+        levels: Option<NonZeroUsize>,
+    ) {
         match levels {
             None => {
                 self.eventual_collapse_state = collapse_state;
@@ -95,6 +99,60 @@ impl InitialNestedCollapseStateForTopLevelNodes {
                 }
             }
         }
+    }
+
+    fn set_collapse_state_at_and_past_depth(
+        &mut self,
+        deep_collapse_state: CollapseState,
+        depth: usize,
+    ) {
+        if depth == 0 {
+            self.eventual_collapse_state = deep_collapse_state;
+            self.shallow_collapse_states_to_depths.clear();
+            return;
+        }
+
+        // The state of nodes at `depth` and higher will now be determined by the
+        // eventual collapse state, so we'll want to drop the shallow states that
+        // are partially overwritten by that. After we do that we need to make sure
+        // we haven't touched anything up to `depth - 1`, so let's see what the state
+        // there should be:
+        let state_before_set_depth = self
+            .shallow_collapse_states_to_depths
+            .iter()
+            .rev()
+            .find(|(_, to_depth)| *to_depth >= depth - 1)
+            .map(|(state, _)| *state)
+            .unwrap_or(self.eventual_collapse_state);
+
+        // Now let's set the eventual state, and drop the shallow states that are
+        // overwritten by the new eventual state. We'll want to make the state at
+        // `depth - 1` is still correct, so the easiest way to do that is just also
+        // remove a shallow state set to that point if it exists, and then push a
+        // new shallow state to `depth - 1`.
+        self.eventual_collapse_state = deep_collapse_state;
+        self.shallow_collapse_states_to_depths
+            .retain(|(_, to_depth)| *to_depth < depth - 1);
+
+        self.shallow_collapse_states_to_depths
+            .insert(0, (state_before_set_depth, depth - 1));
+
+        // Now our problem might be that our state isn't normalized, and the deepest
+        // shallow state sets the state as the eventual state. We'll check for that now.
+        //
+        // Technically this loop can only run once, but it's difficult to give a succinct
+        // explanation of why that's true. It's easier to trust the while loop.
+        while let Some((state, _)) = self.shallow_collapse_states_to_depths.first() {
+            if *state == self.eventual_collapse_state {
+                self.shallow_collapse_states_to_depths.remove(0);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn set_collapsed_at_and_past_depth(&mut self, depth: usize) {
+        self.set_collapse_state_at_and_past_depth(Collapsed, depth);
     }
 }
 
@@ -428,7 +486,7 @@ impl DocState {
             && matches!(scope, CollapseScope::NodeAndSiblings)
         {
             self.initial_nested_collapse_state_for_top_level_nodes
-                .update(desired_state, levels);
+                .update_shallow_collapse_states(desired_state, levels);
         }
 
         match levels {
@@ -493,7 +551,20 @@ impl DocState {
         };
 
         // If `levels` is 1, then we only want to collapse that deepest level.
-        let min_depth_to_collapse = depth_of_deepest_visible_expanded_node - (levels.get() - 1);
+        let min_depth_to_collapse =
+            depth_of_deepest_visible_expanded_node.saturating_sub(levels.get() - 1);
+
+        // When we we're updating top-level nodes, make the initial nested collapse
+        // states based on the shallowest thing we're definitely collapsing.
+        //
+        // Possibly we could only update the collapsed-at range between `min_depth_to_collapse`
+        // and `depth_of_deepest_visible_expanded_node`, but that feels like overkill.
+        if self.core.parent_index(node_index).is_none()
+            && matches!(scope, CollapseScope::NodeAndSiblings)
+        {
+            self.initial_nested_collapse_state_for_top_level_nodes
+                .set_collapsed_at_and_past_depth(min_depth_to_collapse);
+        }
 
         self.iter_collapsible_nodes_mut(
             node_index,
@@ -540,6 +611,8 @@ impl DocState {
         let depth_to_expand =
             NonZeroUsize::new(depth_of_shallowest_collapsed_node + levels.get()).unwrap();
 
+        // Note that this will update `initial_nested_collapse_state_for_top_level_nodes`
+        // when appropriate.
         self.set_collapse_state(
             node_index,
             CollapseState::Expanded,
@@ -810,6 +883,42 @@ mod tests {
         assert_snapshot!(f(&mut doc, 2, NodeAndSiblings, Visible, None), @"C(2)@0 E(15)@0");
     }
 
+    #[test]
+    fn test_iter_collapsible_notes_update_depth_during_iteration() {
+        let mut doc = new_doc(b"(0 (2 (4 (6 _))) (12 (14 _)))");
+        assert_snapshot!(doc.dump_all_logical_lines(), @r"
+         0..=1  : (0
+         2..=3  :  (2
+         4..=5  :   (4
+         6..=7  :    (6
+         8..=11 :     _)))
+        12..=13 :  (12
+        14..=15 :   (14
+        16..=19 :    _)))
+        ");
+
+        let mut check = |update_max_depth| {
+            let mut visited = vec![];
+            doc.iter_collapsible_nodes_mut(
+                NodeIndex(0),
+                CollapseScope::NodeOnly,
+                WhichNodes::All,
+                None,
+                |node_index, _collapse_state, depth, max_depth| {
+                    visited.push(format!("{node_index:?}@{depth}"));
+                    if update_max_depth && node_index.0 == 4 {
+                        *max_depth = 1;
+                    }
+                },
+            );
+            visited.join(" ")
+        };
+
+        assert_snapshot!(check(false), @"NodeIndex(0)@0 NodeIndex(2)@1 NodeIndex(4)@2 NodeIndex(6)@3 NodeIndex(12)@1 NodeIndex(14)@2");
+        // Once we update depth, we don't visit 6 or 14.
+        assert_snapshot!(check(true), @"NodeIndex(0)@0 NodeIndex(2)@1 NodeIndex(4)@2 NodeIndex(12)@1");
+    }
+
     fn print_collapse_state_changes(
         doc: &mut DocState,
         node_index: usize,
@@ -985,63 +1094,131 @@ mod tests {
 
         // One last check for non-top-level nodes, node only
         assert_snapshot!(e(d, 9, NodeOnly, 2), @"Expanded(9) Expanded(11)");
+
+        // Test with large levels:
+        d.expand_all();
+        assert_snapshot!(c(d, 0, NodeAndSiblings, 100), @"Collapsed(0) Collapsed(2) Collapsed(4) Collapsed(9) Collapsed(11) Collapsed(17) Collapsed(19) Collapsed(21)");
+        assert_snapshot!(e(d, 0, NodeAndSiblings, 100), @"Expanded(0) Expanded(2) Expanded(4) Expanded(9) Expanded(11) Expanded(17) Expanded(19) Expanded(21)");
+    }
+
+    fn dump_initial_nested_collapse_state(
+        state: &InitialNestedCollapseStateForTopLevelNodes,
+    ) -> String {
+        use std::fmt::Write;
+
+        fn ch(cs: CollapseState) -> char {
+            match cs {
+                CollapseState::Collapsed => 'C',
+                CollapseState::Expanded => 'E',
+            }
+        }
+
+        let rest = format!("{}...", ch(state.eventual_collapse_state));
+        let mut shallow = String::new();
+        let mut shallow_states = state.shallow_collapse_states_to_depths.clone();
+        let mut depth = 0;
+        while let Some((state, to_depth)) = shallow_states.last() {
+            if depth == *to_depth {
+                let _ = write!(shallow, "{} ", ch(*state));
+                shallow_states.pop();
+            } else {
+                let _ = write!(shallow, "- ");
+            }
+            depth += 1;
+        }
+
+        format!("{shallow}{rest}")
     }
 
     #[test]
-    fn test_initial_nested_collapse_state_for_top_level_nodes() {
+    fn test_initial_nested_collapse_state_for_top_level_nodes_update_shallow() {
         let mut state = InitialNestedCollapseStateForTopLevelNodes::new();
+        let p = dump_initial_nested_collapse_state;
 
-        let dump = |state: &InitialNestedCollapseStateForTopLevelNodes| {
-            let eventual = format!("eventual = {:?}", state.eventual_collapse_state);
-            let shallow = format!("shallow  = {:?}", state.shallow_collapse_states_to_depths);
-            format!("{eventual}\n{shallow}")
-        };
+        assert_snapshot!(p(&state), @"E...");
 
-        assert_snapshot!(dump(&state), @r"
-        eventual = Expanded
-        shallow  = []
+        state.update_shallow_collapse_states(Collapsed, None);
+        assert_snapshot!(p(&state), @"C...");
+
+        state.update_shallow_collapse_states(Collapsed, Some(nz(5)));
+        assert_snapshot!(p(&state), @"C...");
+
+        state.update_shallow_collapse_states(Expanded, Some(nz(3)));
+        assert_snapshot!(p(&state), @"- - E C...");
+
+        state.update_shallow_collapse_states(Expanded, Some(nz(1)));
+        assert_snapshot!(p(&state), @"- - E C...");
+
+        state.update_shallow_collapse_states(Collapsed, Some(nz(2)));
+        assert_snapshot!(p(&state), @"- C E C...");
+
+        state.update_shallow_collapse_states(Expanded, Some(nz(5)));
+        assert_snapshot!(p(&state), @"- - - - E C...");
+
+        state.update_shallow_collapse_states(Collapsed, Some(nz(6)));
+        assert_snapshot!(p(&state), @"C...");
+    }
+
+    #[test]
+    fn test_initial_nested_collapse_state_for_top_level_nodes_collapse_at_or_past() {
+        fn init(eventual_state: CollapseState) -> InitialNestedCollapseStateForTopLevelNodes {
+            let intermediate_state = match eventual_state {
+                CollapseState::Expanded => Collapsed,
+                CollapseState::Collapsed => Expanded,
+            };
+
+            let mut state = InitialNestedCollapseStateForTopLevelNodes::new();
+            state.update_shallow_collapse_states(eventual_state, None);
+            state.update_shallow_collapse_states(intermediate_state, Some(nz(6)));
+            state.update_shallow_collapse_states(eventual_state, Some(nz(3)));
+
+            state
+        }
+
+        fn check_set_collapsed_at_and_past(eventual_state: CollapseState) -> String {
+            use std::fmt::Write;
+
+            let init_state = dump_initial_nested_collapse_state(&init(eventual_state));
+            let mut output = format!("           {init_state}\n");
+            let _ = writeln!(output, "           0 1 2 3 4 5 6 7 8");
+            for past in 0..9 {
+                let mut state = init(eventual_state);
+                state.set_collapsed_at_and_past_depth(past);
+                let _ = writeln!(
+                    output,
+                    "past({past}) => {}",
+                    dump_initial_nested_collapse_state(&state)
+                );
+            }
+            output
+        }
+
+        assert_snapshot!(check_set_collapsed_at_and_past(Collapsed), @r"
+                   - - C - - E C...
+                   0 1 2 3 4 5 6 7 8
+        past(0) => C...
+        past(1) => C...
+        past(2) => C...
+        past(3) => C...
+        past(4) => - - C E C...
+        past(5) => - - C - E C...
+        past(6) => - - C - - E C...
+        past(7) => - - C - - E C...
+        past(8) => - - C - - E C...
         ");
 
-        state.update(Collapsed, None);
-        assert_snapshot!(dump(&state), @r"
-        eventual = Collapsed
-        shallow  = []
-        ");
-
-        state.update(Collapsed, Some(nz(5)));
-        assert_snapshot!(dump(&state), @r"
-        eventual = Collapsed
-        shallow  = []
-        ");
-
-        state.update(Expanded, Some(nz(3)));
-        assert_snapshot!(dump(&state), @r"
-        eventual = Collapsed
-        shallow  = [(Expanded, 2)]
-        ");
-
-        state.update(Expanded, Some(nz(1)));
-        assert_snapshot!(dump(&state), @r"
-        eventual = Collapsed
-        shallow  = [(Expanded, 2)]
-        ");
-
-        state.update(Collapsed, Some(nz(2)));
-        assert_snapshot!(dump(&state), @r"
-        eventual = Collapsed
-        shallow  = [(Expanded, 2), (Collapsed, 1)]
-        ");
-
-        state.update(Expanded, Some(nz(5)));
-        assert_snapshot!(dump(&state), @r"
-        eventual = Collapsed
-        shallow  = [(Expanded, 4)]
-        ");
-
-        state.update(Collapsed, Some(nz(6)));
-        assert_snapshot!(dump(&state), @r"
-        eventual = Collapsed
-        shallow  = []
+        assert_snapshot!(check_set_collapsed_at_and_past(Expanded), @r"
+                   - - E - - C E...
+                   0 1 2 3 4 5 6 7 8
+        past(0) => C...
+        past(1) => E C...
+        past(2) => - E C...
+        past(3) => - - E C...
+        past(4) => - - E C...
+        past(5) => - - E C...
+        past(6) => - - E C...
+        past(7) => - - E - - C E C...
+        past(8) => - - E - - C - E C...
         ");
     }
 
@@ -1095,6 +1272,83 @@ mod tests {
         assert_snapshot!(
             check(vec![(Collapsed, None), (Expanded, Some(3)), (Collapsed, Some(2)), (Expanded, Some(1))]),
             @r#""1 => Expanded, 4 => Collapsed, 6 => Expanded, 8 => Collapsed""#,
+        );
+    }
+
+    #[test]
+    fn test_collapsing_and_expanding_more_updates_collapse_state_for_new_top_level_nodes() {
+        fn check(more_actions: Vec<(CollapseState, usize)>) -> String {
+            allow_duplicates! {
+                let mut doc = DocState::new();
+                doc.append(b"(0 (2 (4 (6 _))))");
+                assert_snapshot!(doc.dump_all_logical_lines(), @r"
+                0..=1  : (0
+                2..=3  :  (2
+                4..=5  :   (4
+                6..=7  :    (6
+                8..=12 :     _))))
+                ");
+
+                doc.set_collapse_state(NodeIndex(0), Collapsed, NodeAndSiblings, Some(nz(4)));
+                doc.set_collapse_state(NodeIndex(0), Expanded, NodeAndSiblings, Some(nz(3)));
+                doc.set_collapse_state(NodeIndex(0), Collapsed, NodeAndSiblings, Some(nz(2)));
+                doc.set_collapse_state(NodeIndex(0), Expanded, NodeAndSiblings, Some(nz(1)));
+
+
+                for (collapse_state, levels) in more_actions.into_iter() {
+                    match collapse_state {
+                        CollapseState::Collapsed => doc.collapse_more(NodeIndex(0), NodeAndSiblings, nz(levels)),
+                        CollapseState::Expanded => doc.expand_more(NodeIndex(0), NodeAndSiblings, nz(levels)),
+                    }
+                }
+
+                let start = doc.next_top_level_node_index;
+                doc.append(b"('a ('b ('c ('d _))))");
+                assert_snapshot!(doc.dump_all_logical_lines(), @r"
+                 0..=1  : (0
+                 2..=3  :  (2
+                 4..=5  :   (4
+                 6..=7  :    (6
+                 8..=12 :     _))))
+                13..=14 : ('a
+                15..=16 :  ('b
+                17..=18 :   ('c
+                19..=20 :    ('d
+                21..=25 :     _))))
+                ");
+
+                doc
+                    .collapsible_nodes
+                    .iter()
+                    .filter(|(node_index, _)| **node_index >= start)
+                    .map(|(node_index, state)| format!("{} => {state:?}", node_index.0))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+
+        assert_snapshot!(
+            check(vec![]),
+            @"13 => Expanded, 15 => Collapsed, 17 => Expanded, 19 => Collapsed",
+        );
+
+        // Overwrite one level of state
+        assert_snapshot!(
+            check(vec![(Expanded, 1)]),
+            @"13 => Expanded, 15 => Expanded, 17 => Expanded, 19 => Collapsed",
+        );
+
+        // Overwrite multiple levels of state
+        assert_snapshot!(
+            check(vec![(Expanded, 5)]),
+            @"13 => Expanded, 15 => Expanded, 17 => Expanded, 19 => Expanded",
+        );
+
+        // Even though collapsing more only updated the top-level element, it
+        // affects all layers in the new nodes.
+        assert_snapshot!(
+            check(vec![(Collapsed, 5)]),
+            @"13 => Collapsed, 15 => Collapsed, 17 => Collapsed, 19 => Collapsed",
         );
     }
 }
