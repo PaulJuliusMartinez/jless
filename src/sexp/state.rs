@@ -163,6 +163,94 @@ enum WhichNodes {
     VisibleAndExpanded,
 }
 
+macro_rules! impl_iter_collapsible_nodes {
+    ($name:ident, $range_fn:ident $(, $m:tt)?) => {
+        fn $name(
+            & $($m)? self,
+            node_index: NodeIndex,
+            scope: CollapseScope,
+            which_nodes: WhichNodes,
+            max_depth: Option<usize>,
+            mut f: impl FnMut(&NodeIndex, & $($m)? CollapseState, usize, &mut usize),
+        ) {
+            let range = self.collapsible_nodes_range(node_index, scope);
+
+            let end = range.end;
+            let mut rest = self.collapsible_nodes.$range_fn(range.start..);
+            let mut end_of_parents = vec![];
+            let mut max_depth = max_depth.unwrap_or(usize::MAX);
+
+            while let Some((node_index, collapse_state)) = rest.next() {
+                if end <= *node_index {
+                    break;
+                }
+
+                // Pop any parents we've moved past.
+                'pop_parents: while let Some(end_of_parent) = end_of_parents.last() {
+                    if *end_of_parent < *node_index {
+                        end_of_parents.pop();
+                    } else {
+                        break 'pop_parents;
+                    }
+                }
+
+                let mut skip_past_end_of_parent = false;
+                let mut skip_past_end_of_node = false;
+
+                let depth = end_of_parents.len();
+
+                // We could always set `skip_past_end_of_node` to true when `depth == max_depth`,
+                // but that will require calling `range`/`range_mut` again. If the node has no
+                // collapsible children then we save a call `range`/`range_mut` again because
+                // we'll have popped back up to another node with `depth < max_depth`. That case
+                // is probably common enough that it's worth the extra half-iteration of this
+                // loop in the case where it's not true.
+                if depth > max_depth {
+                    skip_past_end_of_parent = true;
+                } else {
+                    let call_f;
+
+                    match which_nodes {
+                        WhichNodes::All => {
+                            call_f = true;
+                        }
+                        WhichNodes::Visible => {
+                            call_f = true;
+                            skip_past_end_of_node = collapse_state.is_collapsed();
+                        }
+                        WhichNodes::VisibleAndExpanded => {
+                            call_f = collapse_state.is_expanded();
+                            skip_past_end_of_node = collapse_state.is_collapsed();
+                        }
+                    };
+
+                    if call_f {
+                        f(node_index, collapse_state, depth, &mut max_depth);
+                    }
+                }
+
+                if skip_past_end_of_parent {
+                    let Some(end_index) = end_of_parents.pop() else {
+                        // No parent means we're looking a top-level nodes,
+                        // so skipping past them means we're done processing
+                        // everything in the doc.
+                        return;
+                    };
+
+                    rest = self.collapsible_nodes.$range_fn((end_index + 1)..);
+                } else {
+                    let end_of_node = self.core.token(*node_index).list_end_index().unwrap();
+                    if skip_past_end_of_node {
+                        rest = self.collapsible_nodes.$range_fn((end_of_node + 1)..);
+                    } else {
+                        end_of_parents.push(end_of_node);
+                    }
+                }
+            }
+        }
+    };
+}
+
 impl DocState {
     pub fn new() -> Self {
         DocState {
@@ -348,82 +436,8 @@ impl DocState {
         }
     }
 
-    fn iter_collapsible_nodes_mut(
-        &mut self,
-        node_index: NodeIndex,
-        scope: CollapseScope,
-        which_nodes: WhichNodes,
-        max_depth: Option<usize>,
-        mut f: impl FnMut(&NodeIndex, &mut CollapseState, usize, &mut usize),
-    ) {
-        let range = self.collapsible_nodes_range(node_index, scope);
-
-        let end = range.end;
-        let mut rest = self.collapsible_nodes.range_mut(range.start..);
-        let mut end_of_parents = vec![];
-        let mut max_depth = max_depth.unwrap_or(usize::MAX);
-
-        while let Some((node_index, collapse_state)) = rest.next() {
-            if end <= *node_index {
-                break;
-            }
-
-            // Pop any parents we've moved past.
-            'pop_parents: while let Some(end_of_parent) = end_of_parents.last() {
-                if *end_of_parent < *node_index {
-                    end_of_parents.pop();
-                } else {
-                    break 'pop_parents;
-                }
-            }
-
-            let mut skip_past_end_of_parent = false;
-            let mut skip_past_end_of_node = false;
-
-            let depth = end_of_parents.len();
-            if depth > max_depth {
-                skip_past_end_of_parent = true;
-            } else {
-                let call_f;
-
-                match which_nodes {
-                    WhichNodes::All => {
-                        call_f = true;
-                    }
-                    WhichNodes::Visible => {
-                        call_f = true;
-                        skip_past_end_of_node = collapse_state.is_collapsed();
-                    }
-                    WhichNodes::VisibleAndExpanded => {
-                        call_f = collapse_state.is_expanded();
-                        skip_past_end_of_node = collapse_state.is_collapsed();
-                    }
-                };
-
-                if call_f {
-                    f(node_index, collapse_state, depth, &mut max_depth);
-                }
-            }
-
-            if skip_past_end_of_parent {
-                let Some(end_index) = end_of_parents.pop() else {
-                    // No parent means we're looking a top-level nodes,
-                    // so skipping past them means we're done processing
-                    // everything in the doc.
-                    return;
-                };
-
-                rest = self.collapsible_nodes.range_mut((end_index + 1)..);
-            } else {
-                let end_of_node = self.core.token(*node_index).list_end_index().unwrap();
-                if skip_past_end_of_node {
-                    rest = self.collapsible_nodes.range_mut((end_of_node + 1)..);
-                } else {
-                    end_of_parents.push(end_of_node);
-                }
-            }
-        }
-    }
+    impl_iter_collapsible_nodes!(iter_collapsible_nodes, range);
+    impl_iter_collapsible_nodes!(iter_collapsible_nodes_mut, range_mut, mut);
 
     // Apply any shallow collapsing/expanding that have been applied
     // to top-level nodes previously.
@@ -533,7 +547,7 @@ impl DocState {
         let mut seen_any_expanded = false;
         let mut depth_of_deepest_visible_expanded_node = 0;
 
-        self.iter_collapsible_nodes_mut(
+        self.iter_collapsible_nodes(
             node_index,
             scope,
             WhichNodes::VisibleAndExpanded,
@@ -587,7 +601,7 @@ impl DocState {
     ) {
         let mut depth_of_shallowest_collapsed_node = usize::MAX;
 
-        self.iter_collapsible_nodes_mut(
+        self.iter_collapsible_nodes(
             node_index,
             scope,
             WhichNodes::Visible,
