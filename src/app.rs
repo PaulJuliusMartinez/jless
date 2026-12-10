@@ -63,7 +63,7 @@ enum InputState {
     PendingPCommand,
     PendingYCommand,
     PendingZCommand,
-    PendingRepeat(char),
+    PendingRepeat(char, Option<usize>),
     WaitingForAnyKeyPress,
 }
 
@@ -262,13 +262,17 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                         _ => None,
                     }
                 }
-                InputState::PendingRepeat(prev_ch) => match key_event {
+                InputState::PendingRepeat(prev_ch, count) => match key_event {
                     Key::Char(ch @ ('c' | 'C' | 'e' | 'E')) if prev_ch == ch => {
                         self.input_state = InputState::Default;
                         self.input_buffer.clear();
 
-                        let levels = None;
-                        Self::collapse_action(ch, levels)
+                        let scope = CollapseScope::NodeAndSiblings;
+                        match ch {
+                            'c' | 'C' => Some(Action::CollapseNode(scope, count)),
+                            'e' | 'E' => Some(Action::ExpandNode(scope, count)),
+                            _ => unreachable!(),
+                        }
                     }
                     _ => {
                         // If we don't repeat the character, we reset our input state and
@@ -310,17 +314,29 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
                         None
                     }
                     Key::Char(ch @ ('c' | 'e' | 'C' | 'E')) => {
-                        let count = self.try_parse_input_buffer_as_number();
-                        let count_or_1 = count.unwrap_or(1);
+                        let levels = match ch {
+                            'c' | 'e' => {
+                                let count =
+                                    self.try_parse_input_buffer_as_number_without_clearing();
+                                Some(count.unwrap_or(1))
+                            }
+                            'C' | 'E' => {
+                                // Deep collapse/expand doesn't take an argument
+                                self.input_buffer.clear();
+                                None
+                            }
+                            _ => unreachable!(),
+                        };
 
-                        // If we didn't provide a count, then we wait for a repeat
-                        // to potentially do a deep collapse/expand.
-                        if count.is_none() {
-                            self.input_state = InputState::PendingRepeat(ch);
-                            self.buffer_input(ch as u8);
+                        self.input_state = InputState::PendingRepeat(ch, levels);
+                        self.buffer_input(ch as u8);
+
+                        let scope = CollapseScope::NodeOnly;
+                        match ch {
+                            'c' | 'C' => Some(Action::CollapseNode(scope, levels)),
+                            'e' | 'E' => Some(Action::ExpandNode(scope, levels)),
+                            _ => unreachable!(),
                         }
-
-                        Self::collapse_action(ch, Some(count_or_1))
                     }
                     // These inputs always clear [input_buffer]. (Some of them may use it.)
                     _ => {
@@ -670,10 +686,15 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
         self.input_buffer.push(ch);
     }
 
-    fn try_parse_input_buffer_as_number(&mut self) -> Option<usize> {
+    fn try_parse_input_buffer_as_number_without_clearing(&mut self) -> Option<usize> {
         let n = str::parse::<usize>(std::str::from_utf8(&self.input_buffer).unwrap());
-        self.input_buffer.clear();
         n.ok()
+    }
+
+    fn try_parse_input_buffer_as_number(&mut self) -> Option<usize> {
+        let n = self.try_parse_input_buffer_as_number_without_clearing();
+        self.input_buffer.clear();
+        n
     }
 
     fn set_info_message(&mut self, s: String) {

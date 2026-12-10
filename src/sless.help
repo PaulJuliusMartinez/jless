@@ -68,26 +68,23 @@
 
                             [1mCOLLAPSING AND EXPANDING[0m
 
-       The following commands can be used to collapse and expand nodes. The
-       keybindings are selected so that pressing "shift" extends the scope
-       of a command from just the currently focused node to include all of its
-       siblings as well.
+       The following commands can be used to collapse and expand nodes.
 
   c             *  Collapse the focused node.
-  C             *  Collapse the focused node and all its siblings.
   e             *  Expand   the focused node.
-  E             *  Expand   the focused node and all its siblings.
 
-                   If a count is given to any of these commands, it will
-                   collapse/expand the target nodes [4mN[0m levels to the
-                   given depth.
+                   If a count is given, it will collapse/expand [4mN[0m levels at once.
+                   Use uppercase variants to deeply collapse/expand a node:
 
-       Hitting any of the above keys twice will deeply collapse/expand the
-       target nodes:
+  C                Deeply collapse the focused node.
+  E                Deeply expand   the focused node.
 
-  cc               Deeply collapse the focused node.
+       Hitting any of the above keys twice will also repeat the action on all
+       of the focused node's siblings:
+
+  cc            *  Collapse the focused node and all its siblings.
+  ee            *  Expand   the focused node and all its siblings.
   CC               Deeply collapse the focused node and all its siblings.
-  ee               Deeply expand   the focused node.
   EE               Deeply expand   the focused node and all its siblings.
 
        These commands can used to incrementally collapse and expand nodes:
