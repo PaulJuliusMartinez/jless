@@ -2522,9 +2522,7 @@ mod test {
         ");
     }
 
-    // This is a bug!!
     #[test]
-    #[should_panic(expected = "`screen_line` should exist after top line and before EOF")]
     fn test_regression() {
         let mut viewer = init_sexp(b"((a (1 #||#)) (b (2 #||#)))", 10, 5, 3);
         let output = run(
@@ -2539,7 +2537,7 @@ mod test {
                               MoveCursorDown(3)                      MoveCursorDown(1)     MoveCursorUp(1)
                               CollapseNode(NodeAndSiblings, Some(1))
         ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐                  ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐
-        │ 0│*1 │ [(a (      │ │ 0│*1 │ ([a (1))   │                  │ 0│ 1 │ ((a (1))   │ │ 0│ 1 │ ((a (1*)   │
+        │ 0│*1 │ [(a (      │ │ 0│*1 │ ([a (1))   │                  │ 0│ 1 │ ((a (1))   │ │ 0│*1 │ ([a (1))   │
         │ 1│ 2 │    1       │ │ 1│ 5 │  (b (2)))  │                  │ 1│*5 │  [b (2)))  │ │ 1│ 5 │  (b (2)))  │
         │ 2│ 3 │    #||#    │ │ 2│ ~ │            │                  │ 2│ ~ │            │ │ 2│ ~ │            │
         │ 3│ 4 │  ))        │ │ 3│ ~ │            │                  │ 3│ ~ │            │ │ 3│ ~ │            │
@@ -2548,7 +2546,16 @@ mod test {
         ");
 
         let output = run(&mut viewer, vec![vec![press_left()]]);
-        assert_snapshot!(output, @r"");
+        assert_snapshot!(output, @r"
+                              CollapseOrMoveCursorLeftOrUp
+        ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐
+        │ 0│*1 │ ([a (1))   │ │ 0│*1 │ [(a (1))   │
+        │ 1│ 5 │  (b (2)))  │ │ 1│ 5 │  (b (2)))  │
+        │ 2│ ~ │            │ │ 2│ ~ │            │
+        │ 3│ ~ │            │ │ 3│ ~ │            │
+        │ 4│ ~ │            │ │ 4│ ~ │            │
+        └──┴───┴────────────┘ └──┴───┴────────────┘
+        ");
     }
 
     #[test]

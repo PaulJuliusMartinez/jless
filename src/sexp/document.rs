@@ -329,6 +329,29 @@ impl SexpDocument {
         focusable_nodes
     }
 
+    fn visible_focusable_nodes_in_line(
+        &self,
+        logical_line: &LogicalLine,
+    ) -> Vec<(NodeIndex, FocusTargetKind)> {
+        let mut focusable_nodes = self.focusable_nodes_in_line(logical_line);
+        let first_collapsed_node_in_line = self
+            .state
+            .collapsible_nodes
+            .range(logical_line.start_index()..=logical_line.end_index())
+            .find_map(|(node_index, collapse_state)| match collapse_state {
+                CollapseState::Collapsed => Some(*node_index),
+                CollapseState::Expanded => None,
+            });
+
+        if let Some(first_collapsed_node_in_line) = first_collapsed_node_in_line {
+            focusable_nodes.retain(|(focusable_node_index, _)| {
+                *focusable_node_index <= first_collapsed_node_in_line
+            });
+        }
+
+        focusable_nodes
+    }
+
     // Returns the last node with FocusTargetKind = `Normal`, or, if there are none, just
     // returns the last node in the provided list.
     fn last_normal_focusable_node_or_last_node(
@@ -351,6 +374,18 @@ impl SexpDocument {
         focusable_nodes.last().map(|(node_index, _)| *node_index)
     }
 
+    fn first_visible_normal_focusable_node_to_left_of_node_or_node(
+        &self,
+        logical_line: &LogicalLine,
+        node_index: NodeIndex,
+    ) -> NodeIndex {
+        let mut visible_focusable_nodes = self.visible_focusable_nodes_in_line(logical_line);
+        visible_focusable_nodes
+            .retain(|(focusable_node_index, _)| *focusable_node_index <= node_index);
+
+        Self::last_normal_focusable_node_or_last_node(visible_focusable_nodes).unwrap_or(node_index)
+    }
+
     fn first_normal_focusable_node_to_left_of_node_or_node(
         &self,
         node_index: NodeIndex,
@@ -360,10 +395,7 @@ impl SexpDocument {
         let mut focusable_nodes = self.focusable_nodes_in_line(&logical_line);
         focusable_nodes.retain(|(focusable_node_index, _)| *focusable_node_index <= node_index);
 
-        match Self::last_normal_focusable_node_or_last_node(focusable_nodes) {
-            Some(focusable_node_index) => focusable_node_index,
-            None => node_index,
-        }
+        Self::last_normal_focusable_node_or_last_node(focusable_nodes).unwrap_or(node_index)
     }
 
     fn current_adjacent_sibling_nav_depth_or_calculate_new_value(
@@ -476,24 +508,43 @@ impl SexpDocument {
         self.maybe_logical_line_of_node_index(logical_line.end_index() + 1)
     }
 
-    fn closest_visible_ancestor(&self, cursor: &NodeIndex) -> NodeIndex {
-        let mut closest_visible = *cursor;
-        let mut curr = *cursor;
+    fn first_visible_line_at_or_above(&self, logical_line: &LogicalLine) -> LogicalLine {
+        // To find the closest visible line, we assume that the current line is visible,
+        // then we walk up the ancestors of the start of the line, checking if any of
+        // them are collapsed. If one is, we know that everything after it is hidden,
+        // so that becomes the potential closest visible line.
+        //
+        // A tricky case is if the current line starts with a closing paren. In that case,
+        // we also need to check its corresponding *opening* paren is collapsed, rather
+        // than checking its parent right away. If the opening paren is collapsed, then
+        // that might be the closest visible line. If all the ancestors are expanded,
+        // then we want to return the original line starting with the closing paren.
+        let start_index = logical_line.start_index();
+        let node_to_check = match self.state.core.token(start_index) {
+            DocumentToken::EndOfList(EndOfListMetadata { list_start_index }) => *list_start_index,
+            _ => start_index,
+        };
 
-        while let Some(parent_index) = self.state.core.parent_index(curr) {
-            match self.state.collapsible_nodes.get(&parent_index) {
-                Some(Collapsed) => closest_visible = parent_index,
+        // "ancestor" isn't quite the right name here, because we could end up setting
+        // it the corresponding opening paren of a closing paren if the closing paren
+        // starts on its own logical line, but in all other cases the term is correct.
+        let mut closest_visible_ancestor = start_index;
+        let mut curr = Some(node_to_check);
+
+        while let Some(node_index) = curr {
+            match self.state.collapsible_nodes.get(&node_index) {
+                Some(Collapsed) => closest_visible_ancestor = node_index,
                 None | Some(Expanded) => (),
             }
-            curr = parent_index;
+            curr = self.state.core.parent_index(node_index);
         }
 
-        closest_visible
-    }
-
-    fn first_visible_line_at_or_above(&self, logical_line: &LogicalLine) -> LogicalLine {
-        let visible_ancestor = self.closest_visible_ancestor(&logical_line.start_index());
-        self.logical_line_of_node_index(visible_ancestor)
+        if closest_visible_ancestor == start_index {
+            // Save an extra lookup if nothing was collapsed.
+            logical_line.clone()
+        } else {
+            self.logical_line_of_node_index(closest_visible_ancestor)
+        }
     }
 
     fn prev_visible_logical_line(&self, logical_line: &LogicalLine) -> Option<LogicalLine> {
@@ -1579,13 +1630,13 @@ impl Document for SexpDocument {
 
     fn raw_byte_index_to_visible_screen_line(&self, byte_index: usize) -> ScreenLine {
         let closest_node_to_byte_index = self.state.core.closest_node_to_byte_index(byte_index);
-        let closest_visible_ancestor = self.closest_visible_ancestor(&closest_node_to_byte_index);
-        let logical_line = self.logical_line_of_node_index(closest_visible_ancestor);
-        let typeset_lines = self.typeset_logical_line(&logical_line);
+        let logical_line = self.logical_line_of_node_index(closest_node_to_byte_index);
+        let visible_logical_line = self.first_visible_line_at_or_above(&logical_line);
+        let typeset_lines = self.typeset_logical_line(&visible_logical_line);
         let closest_index = typeset_lines.index_of_closest_line_to_byte_index(byte_index);
 
         ScreenLine {
-            logical_line,
+            logical_line: visible_logical_line,
             doc_width: self.width,
             typeset_lines: Rc::new(typeset_lines),
             index: closest_index,
@@ -1610,8 +1661,12 @@ impl Document for SexpDocument {
     }
 
     fn closest_visible_cursor(&self, cursor: &NodeIndex) -> NodeIndex {
-        let closest_visible_ancestor = self.closest_visible_ancestor(cursor);
-        self.first_normal_focusable_node_to_left_of_node_or_node(closest_visible_ancestor)
+        let logical_line = self.logical_line_of_node_index(*cursor);
+        let visible_logical_line = self.first_visible_line_at_or_above(&logical_line);
+        self.first_visible_normal_focusable_node_to_left_of_node_or_node(
+            &visible_logical_line,
+            *cursor,
+        )
     }
 
     fn validate_write_target(
@@ -1919,11 +1974,10 @@ mod tests {
         ");
 
         let movements = show_cursor_movements(&mut doc, NodeIndex(1), vec![Left, Down(1), Up(1)]);
-        // BUG! We should go back up to NodeIndex(1), not NodeIndex(6).
         assert_snapshot!(movements, @r"
         Left =>    NodeIndex(1) Collapsed(3)
         Down(1) => NodeIndex(8)
-        Up(1) =>   NodeIndex(6)
+        Up(1) =>   NodeIndex(1)
         ");
     }
 
@@ -3012,7 +3066,6 @@ mod tests {
 
         // Collapse "(cc ....)"
         doc.collapse_or_move_cursor_left_or_up(&NodeIndex(16));
-        assert_eq!(doc.closest_visible_ancestor(&NodeIndex(29)), NodeIndex(18));
         assert_eq!(doc.closest_visible_cursor(&NodeIndex(29)), NodeIndex(16));
         assert_snapshot!(raw_byte_index_to_visible_screen_line(&doc, 61), @"16..=18");
     }
