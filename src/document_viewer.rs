@@ -2531,19 +2531,20 @@ mod test {
             &mut viewer,
             vec![
                 vec![move_cursor_down(3), collapse_node_and_siblings(Some(1))],
-                vec![move_cursor_down(1), move_cursor_up(1)],
+                vec![move_cursor_down(1)],
+                vec![move_cursor_up(1)],
             ],
         );
         assert_snapshot!(output, @r"
-                              MoveCursorDown(3)                      MoveCursorDown(1)
-                              CollapseNode(NodeAndSiblings, Some(1)) MoveCursorUp(1)
-        ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐                  ┌SI┬─L#┬────────────┐
-        │ 0│*1 │ [(a (      │ │ 0│*1 │ ([a (1))   │                  │ 0│ 1 │ ((a (1*)   │
-        │ 1│ 2 │    1       │ │ 1│ 5 │  (b (2)))  │                  │ 1│ 5 │  (b (2)))  │
-        │ 2│ 3 │    #||#    │ │ 2│ ~ │            │                  │ 2│ ~ │            │
-        │ 3│ 4 │  ))        │ │ 3│ ~ │            │                  │ 3│ ~ │            │
-        │ 4│ 5 │  (b (      │ │ 4│ ~ │            │                  │ 4│ ~ │            │
-        └──┴───┴────────────┘ └──┴───┴────────────┘                  └──┴───┴────────────┘
+                              MoveCursorDown(3)                      MoveCursorDown(1)     MoveCursorUp(1)
+                              CollapseNode(NodeAndSiblings, Some(1))
+        ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐                  ┌SI┬─L#┬────────────┐ ┌SI┬─L#┬────────────┐
+        │ 0│*1 │ [(a (      │ │ 0│*1 │ ([a (1))   │                  │ 0│ 1 │ ((a (1))   │ │ 0│ 1 │ ((a (1*)   │
+        │ 1│ 2 │    1       │ │ 1│ 5 │  (b (2)))  │                  │ 1│*5 │  [b (2)))  │ │ 1│ 5 │  (b (2)))  │
+        │ 2│ 3 │    #||#    │ │ 2│ ~ │            │                  │ 2│ ~ │            │ │ 2│ ~ │            │
+        │ 3│ 4 │  ))        │ │ 3│ ~ │            │                  │ 3│ ~ │            │ │ 3│ ~ │            │
+        │ 4│ 5 │  (b (      │ │ 4│ ~ │            │                  │ 4│ ~ │            │ │ 4│ ~ │            │
+        └──┴───┴────────────┘ └──┴───┴────────────┘                  └──┴───┴────────────┘ └──┴───┴────────────┘
         ");
 
         let output = run(&mut viewer, vec![vec![press_left()]]);

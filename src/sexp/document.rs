@@ -1908,6 +1908,26 @@ mod tests {
     }
 
     #[test]
+    fn regression_tests_for_collapsed_container_with_closing_parens_on_own_line() {
+        let mut doc = new_doc(b"((a (1 #||#)) (b 2))");
+        assert_snapshot!(dump_with_byte_indexes(&doc), @r"
+        0..=3  :   0..5   : ((a (
+        4..=4  :   5..6   :    1
+        5..=5  :   7..11  :    #||#
+        6..=7  :  11..13  :  ))
+        8..=12 :  14..20  :  (b 2))
+        ");
+
+        let movements = show_cursor_movements(&mut doc, NodeIndex(1), vec![Left, Down(1), Up(1)]);
+        // BUG! We should go back up to NodeIndex(1), not NodeIndex(6).
+        assert_snapshot!(movements, @r"
+        Left =>    NodeIndex(1) Collapsed(3)
+        Down(1) => NodeIndex(8)
+        Up(1) =>   NodeIndex(6)
+        ");
+    }
+
+    #[test]
     fn focus_buttom() {
         let mut doc = new_doc(b"(1 2 3)");
         assert_snapshot!(dump(&doc), @r"
@@ -2914,6 +2934,36 @@ mod tests {
 
         // Trailing parens at the end of the sexp
         assert_eq!(doc.raw_byte_index_to_cursor(60), NodeIndex(26));
+    }
+
+    #[test]
+    fn test_raw_byte_index_to_visible_cursor() {
+        let mut doc = new_doc(b"((k1 a)(k2 bb))");
+        assert_snapshot!(dump_with_byte_indexes(&doc), @r"
+         0..=4  :   0..7   : ((k1 a)
+         5..=9  :   8..16  :  (k2 bb))
+        ");
+
+        assert_debug_snapshot!(doc.raw_byte_index_to_cursor(12).0, @"5");
+        assert_debug_snapshot!(doc.raw_byte_index_to_visible_cursor(12).0, @"5");
+
+        doc.collapse_or_move_cursor_left_or_up(&NodeIndex(0));
+        assert_debug_snapshot!(doc.raw_byte_index_to_visible_cursor(12).0, @"0");
+
+        let mut doc = new_doc(b"((k1 a)(k2 b))((k3 a)(k4 b)(k5 b))((k6 b)(k7 b))");
+        assert_snapshot!(dump_with_byte_indexes(&doc), @r"
+         0..=4  :   0..7   : ((k1 a)
+         5..=9  :   8..15  :  (k2 b))
+        10..=14 :  16..23  : ((k3 a)
+        15..=18 :  24..30  :  (k4 b)
+        19..=23 :  31..38  :  (k5 b))
+        24..=28 :  39..46  : ((k6 b)
+        29..=33 :  47..54  :  (k7 b))
+        ");
+
+        assert_debug_snapshot!(doc.raw_byte_index_to_visible_cursor(44).0, @"25");
+        doc.collapse_or_move_cursor_left_or_up(&NodeIndex(24));
+        assert_debug_snapshot!(doc.raw_byte_index_to_visible_cursor(44).0, @"24");
     }
 
     #[test]

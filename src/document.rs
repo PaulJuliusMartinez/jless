@@ -308,7 +308,8 @@ pub trait Document {
     ) -> Option<Vec<StyledSegment>>;
 }
 
-pub struct ContentRange<SL> {
+#[derive(Debug)]
+pub struct ContentRange<SL: Debug> {
     pub start: SL,
     pub end: SL,
     pub num_screen_lines: usize,
