@@ -176,22 +176,6 @@ impl<W: std::io::Write + AsFd, D: Document> App<W, D> {
         }
     }
 
-    fn collapse_action(ch: char, levels: Option<usize>) -> Option<Action> {
-        debug_assert!(matches!(ch, 'c' | 'e' | 'C' | 'E'));
-
-        let scope = match ch {
-            'c' | 'e' => CollapseScope::NodeOnly,
-            'C' | 'E' => CollapseScope::NodeAndSiblings,
-            _ => unreachable!(),
-        };
-
-        match ch {
-            'c' | 'C' => Some(Action::CollapseNode(scope, levels)),
-            'e' | 'E' => Some(Action::ExpandNode(scope, levels)),
-            _ => unreachable!(),
-        }
-    }
-
     pub fn handle_tty_event(&mut self, tty_event: TermionEvent) -> Option<Break> {
         // Handle this state separately. Technically this will also trigger on any mouse events,
         // but we disable mouse input when we enter this state, so it shouldn't be a problem.
